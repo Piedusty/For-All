@@ -1,0 +1,75 @@
+{
+  "name": "for-all-electron",
+  "version": "2.0.0",
+  "author": "For All",
+  "description": "For All — Multi-AI Desktop Workspace (Electron BaseWindow + WebContentsView, zero APIs)",
+  "main": "out/electron/electron/main/index.js",
+  "private": true,
+  "scripts": {
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:electron && npm run build:renderer",
+    "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "start": "npm run build && electron .",
+    "dev:start": "electron .",
+    "dist:win": "npm run build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^43.0.0",
+    "electron-builder": "^26.0.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.2.0"
+  },
+  "build": {
+    "appId": "com.forall.workspace",
+    "productName": "For All",
+    "copyright": "Copyright © 2026 For All",
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "assets/icons",
+        "to": "icons"
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "icon": "assets/icons/for-all.ico",
+      "executableName": "For All",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "For All",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "assets/icons/for-all.ico",
+      "uninstallerIcon": "assets/icons/for-all.ico",
+      "installerHeaderIcon": "assets/icons/for-all.ico",
+      "artifactName": "For-All-Setup-${version}.exe"
+    }
+  }
+}

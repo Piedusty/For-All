@@ -1,0 +1,99 @@
+/* For All Electron — Base Tokens & Animation System (11 dynamic palettes set via useThemeVars) */
+:root {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, monospace;
+
+  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.36, 0.64, 1);
+
+  /* Fallback defaults (Yotsuba Dark — overwritten live by useThemeVars) */
+  --strip-bg: #1e140e;
+  --tab-hover: rgba(255, 255, 255, 0.08);
+  --tab-active: #36241b;
+  --tab-active-edge: #483024;
+  --tab-sep: rgba(255, 255, 255, 0.15);
+  --toolbar-bg: #36241b;
+  --toolbar-border: rgba(255, 255, 255, 0.1);
+  --surface: #281b14;
+  --surface-elevated: #36241b;
+  --surface-hover: #483024;
+  --surface-active: #573b2c;
+  --gutter-bg: #1e140e;
+  --gutter-handle: rgba(255, 255, 255, 0.18);
+  --gutter-hover: #f3ad90;
+  --tile-header-bg: #281b14;
+  --tile-header-focused: #483024;
+  --canvas-bg: #150d09;
+  --text: #f7eee7;
+  --text-tab-inactive: #cfb6a3;
+  --text-secondary: #cfb6a3;
+  --text-muted: #997f6c;
+  --accent: #f3ad90;
+  --accent-ink: #25150e;
+  --accent-soft: rgba(243, 173, 144, 0.2);
+  --border: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --danger: #f87171;
+  --warning: #f5b961;
+  --success: #4ade80;
+  --input-bg: rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 22px 52px rgba(0, 0, 0, 0.58), 0 4px 14px rgba(0, 0, 0, 0.34);
+}
+
+/* Global disable when Fluid Animations are OFF or Low-End PC Mode is ON */
+[data-anim="off"] *,
+[data-anim="off"] *::before,
+[data-anim="off"] *::after,
+[data-low-end="on"] *,
+[data-low-end="on"] *::before,
+[data-low-end="on"] *::after {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
+}
+
+[data-low-end="on"] {
+  --shadow-lg: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--text);
+  background: var(--canvas-bg);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+}

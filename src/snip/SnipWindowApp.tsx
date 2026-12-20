@@ -1,0 +1,409 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Rect } from '../../shared/types';
+
+type ToolId = 'crop' | 'arrow' | 'box' | 'pen' | 'blur' | 'text';
+
+type Annotation =
+  | { kind: 'arrow'; color: string; x1: number; y1: number; x2: number; y2: number }
+  | { kind: 'box'; color: string; x1: number; y1: number; x2: number; y2: number }
+  | { kind: 'pen'; color: string; points: Array<{ x: number; y: number }> }
+  | { kind: 'blur'; x1: number; y1: number; x2: number; y2: number }
+  | { kind: 'text'; color: string; x: number; y: number; text: string };
+
+const COLORS = ['#ff4d4f', '#facc15', '#22c55e', '#38bdf8', '#ffffff', '#111111'];
+
+export const SnipWindowApp: React.FC = () => {
+  const [frame, setFrame] = useState<{ dataUrl: string; width: number; height: number } | null>(null);
+  const [cropStart, setCropStart] = useState<{ x: number; y: number } | null>(null);
+  const [cropCurr, setCropCurr] = useState<{ x: number; y: number } | null>(null);
+  const [cropping, setCropping] = useState(false);
+
+  const [tool, setTool] = useState<ToolId>('crop');
+  const [color, setColor] = useState('#ff4d4f');
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [draft, setDraft] = useState<Annotation | null>(null);
+  const [textPos, setTextPos] = useState<{ x: number; y: number } | null>(null);
+  const [textVal, setTextVal] = useState('');
+
+  const imgRef = useRef<HTMLImageElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    window.forAll.getSnipFrame().then((f) => {
+      if (f) setFrame(f);
+    });
+    return window.forAll.onSnipFrame((f) => {
+      setFrame(f);
+      setCropStart(null);
+      setCropCurr(null);
+      setAnnotations([]);
+      setDraft(null);
+      setTextPos(null);
+      setTool('crop');
+    });
+  }, []);
+
+  const rect = useMemo(
+    () => (cropStart && cropCurr ? computeRect(cropStart, cropCurr) : null),
+    [cropStart, cropCurr]
+  );
+
+  // Redraw annotation preview layer
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const all = draft ? [...annotations, draft] : annotations;
+    const img = imgRef.current;
+    for (const a of all) {
+      drawAnnotation(ctx, a, img);
+    }
+  }, [annotations, draft, frame]);
+
+  useEffect(() => {
+    if (textPos) setTimeout(() => textInputRef.current?.focus(), 20);
+  }, [textPos]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (textPos) return;
+      if (e.key === 'Escape') {
+        window.forAll.cancelSnip();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setAnnotations((prev) => prev.slice(0, -1));
+      } else if (e.key === 'Enter' && rect) {
+        exportAndCommit('paste');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [rect, annotations, textPos, frame]);
+
+  const exportAndCommit = async (action: 'copy' | 'paste' | 'save') => {
+    if (!rect) return;
+    let annotatedDataUrl: string | undefined;
+    if (annotations.length > 0 && imgRef.current && imgRef.current.complete) {
+      const img = imgRef.current;
+      const scaleX = img.naturalWidth / Math.max(1, window.innerWidth);
+      const scaleY = img.naturalHeight / Math.max(1, window.innerHeight);
+
+      const full = document.createElement('canvas');
+      full.width = img.naturalWidth;
+      full.height = img.naturalHeight;
+      const fctx = full.getContext('2d');
+      if (fctx) {
+        fctx.drawImage(img, 0, 0);
+        fctx.save();
+        fctx.scale(scaleX, scaleY);
+        for (const a of annotations) drawAnnotation(fctx, a, img, true);
+        fctx.restore();
+
+        const out = document.createElement('canvas');
+        out.width = Math.max(1, Math.round(rect.width * scaleX));
+        out.height = Math.max(1, Math.round(rect.height * scaleY));
+        const octx = out.getContext('2d');
+        if (octx) {
+          octx.drawImage(
+            full,
+            Math.round(rect.x * scaleX),
+            Math.round(rect.y * scaleY),
+            out.width,
+            out.height,
+            0,
+            0,
+            out.width,
+            out.height
+          );
+          annotatedDataUrl = out.toDataURL('image/png');
+        }
+      }
+    }
+    await window.forAll.commitSnip(rect, action, annotatedDataUrl);
+  };
+
+  const commitText = () => {
+    if (textPos && textVal.trim()) {
+      setAnnotations((prev) => [
+        ...prev,
+        { kind: 'text', color, x: textPos.x, y: textPos.y, text: textVal.trim() },
+      ]);
+    }
+    setTextPos(null);
+    setTextVal('');
+  };
+
+  const toolbarPos = useMemo(() => {
+    if (!rect) return { left: 16, top: 16 };
+    const estW = 470;
+    const estH = 82;
+    const left = Math.max(12, Math.min(window.innerWidth - estW, rect.x + rect.width - estW + 10));
+    const top =
+      rect.y + rect.height + estH + 14 > window.innerHeight
+        ? Math.max(12, rect.y - estH - 10)
+        : rect.y + rect.height + 10;
+    return { left, top };
+  }, [rect]);
+
+  return (
+    <div
+      className="snip-canvas"
+      style={{ cursor: tool === 'text' ? 'text' : 'crosshair' }}
+      onMouseDown={(e) => {
+        if ((e.target as HTMLElement).closest('.snip-toolbar-stack') || (e.target as HTMLElement).closest('.snip-text-input')) {
+          return;
+        }
+        if (textPos) commitText();
+
+        if (tool === 'crop' || !rect) {
+          setCropStart({ x: e.clientX, y: e.clientY });
+          setCropCurr({ x: e.clientX, y: e.clientY });
+          setAnnotations([]);
+          setCropping(true);
+          return;
+        }
+        if (tool === 'text') {
+          setTextPos({ x: e.clientX, y: e.clientY });
+          setTextVal('');
+          return;
+        }
+        if (tool === 'arrow') {
+          setDraft({ kind: 'arrow', color, x1: e.clientX, y1: e.clientY, x2: e.clientX, y2: e.clientY });
+        } else if (tool === 'box') {
+          setDraft({ kind: 'box', color, x1: e.clientX, y1: e.clientY, x2: e.clientX, y2: e.clientY });
+        } else if (tool === 'blur') {
+          setDraft({ kind: 'blur', x1: e.clientX, y1: e.clientY, x2: e.clientX, y2: e.clientY });
+        } else if (tool === 'pen') {
+          setDraft({ kind: 'pen', color, points: [{ x: e.clientX, y: e.clientY }] });
+        }
+      }}
+      onMouseMove={(e) => {
+        if (cropping) {
+          setCropCurr({ x: e.clientX, y: e.clientY });
+          return;
+        }
+        if (!draft) return;
+        if (draft.kind === 'pen') {
+          setDraft({ ...draft, points: [...draft.points, { x: e.clientX, y: e.clientY }] });
+        } else if (draft.kind === 'arrow' || draft.kind === 'box' || draft.kind === 'blur') {
+          setDraft({ ...draft, x2: e.clientX, y2: e.clientY });
+        }
+      }}
+      onMouseUp={() => {
+        if (cropping) {
+          setCropping(false);
+          return;
+        }
+        if (draft) {
+          setAnnotations((prev) => [...prev, draft]);
+          setDraft(null);
+        }
+      }}
+    >
+      {frame?.dataUrl && <img ref={imgRef} className="snip-img" src={frame.dataUrl} alt="" />}
+      <canvas ref={canvasRef} className="snip-draw-layer" />
+      {!rect && <div className="snip-dim" />}
+      {!rect && (
+        <div className="snip-guide">
+          Drag anywhere to capture · Annotate with arrows, blur & text · Enter pastes into AI · Esc cancels
+        </div>
+      )}
+      {rect && (
+        <div
+          className="snip-rect"
+          style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+        >
+          <span className="snip-size">
+            {Math.round(rect.width)} × {Math.round(rect.height)}
+          </span>
+        </div>
+      )}
+
+      {textPos && (
+        <input
+          ref={textInputRef}
+          className="snip-text-input"
+          style={{ left: textPos.x, top: textPos.y - 14, color }}
+          placeholder="Label + Enter"
+          value={textVal}
+          onChange={(e) => setTextVal(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitText();
+            if (e.key === 'Escape') {
+              setTextPos(null);
+              setTextVal('');
+            }
+          }}
+        />
+      )}
+
+      {rect && !cropping && (
+        <div className="snip-toolbar-stack" style={toolbarPos}>
+          <div className="snip-bar">
+            {(
+              [
+                ['crop', 'Crop'],
+                ['arrow', '↗ Arrow'],
+                ['box', '□ Box'],
+                ['pen', '✎ Pen'],
+                ['blur', '▦ Blur'],
+                ['text', 'T Text'],
+              ] as Array<[ToolId, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                className={`snip-tool ${tool === id ? 'active' : ''}`}
+                onClick={() => setTool(id)}
+              >
+                {label}
+              </button>
+            ))}
+            <span className="snip-sep" />
+            {COLORS.map((c) => (
+              <button
+                key={c}
+                className={`snip-swatch ${color === c ? 'active' : ''}`}
+                style={{ background: c }}
+                onClick={() => setColor(c)}
+              />
+            ))}
+            <span className="snip-sep" />
+            <button
+              className="snip-tool"
+              title="Undo (Ctrl+Z)"
+              onClick={() => setAnnotations((prev) => prev.slice(0, -1))}
+            >
+              Undo
+            </button>
+          </div>
+
+          <div className="snip-bar" style={{ justifyContent: 'flex-end' }}>
+            <button className="snip-btn primary" onClick={() => exportAndCommit('paste')}>
+              Paste into AI
+            </button>
+            <button className="snip-btn" onClick={() => exportAndCommit('copy')}>
+              Copy
+            </button>
+            <button className="snip-btn" onClick={() => exportAndCommit('save')}>
+              Save PNG
+            </button>
+            <button className="snip-btn" onClick={() => window.forAll.cancelSnip()}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+function drawAnnotation(
+  ctx: CanvasRenderingContext2D,
+  a: Annotation,
+  img: HTMLImageElement | null,
+  alreadyOnScaledCanvas = false
+): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (a.kind === 'arrow') {
+    const headLen = 14;
+    const angle = Math.atan2(a.y2 - a.y1, a.x2 - a.x1);
+    ctx.strokeStyle = a.color;
+    ctx.fillStyle = a.color;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(a.x1, a.y1);
+    ctx.lineTo(a.x2, a.y2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(a.x2, a.y2);
+    ctx.lineTo(a.x2 - headLen * Math.cos(angle - Math.PI / 6), a.y2 - headLen * Math.sin(angle - Math.PI / 6));
+    ctx.lineTo(a.x2 - headLen * Math.cos(angle + Math.PI / 6), a.y2 - headLen * Math.sin(angle + Math.PI / 6));
+    ctx.closePath();
+    ctx.fill();
+  } else if (a.kind === 'box') {
+    ctx.strokeStyle = a.color;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(
+      Math.min(a.x1, a.x2),
+      Math.min(a.y1, a.y2),
+      Math.abs(a.x2 - a.x1),
+      Math.abs(a.y2 - a.y1)
+    );
+  } else if (a.kind === 'pen') {
+    if (a.points.length < 2) {
+      ctx.restore();
+      return;
+    }
+    ctx.strokeStyle = a.color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(a.points[0].x, a.points[0].y);
+    for (let i = 1; i < a.points.length; i++) {
+      ctx.lineTo(a.points[i].x, a.points[i].y);
+    }
+    ctx.stroke();
+  } else if (a.kind === 'blur') {
+    const rx = Math.min(a.x1, a.x2);
+    const ry = Math.min(a.y1, a.y2);
+    const rw = Math.abs(a.x2 - a.x1);
+    const rh = Math.abs(a.y2 - a.y1);
+    if (rw > 4 && rh > 4 && img && img.complete) {
+      const px = 10;
+      const sx = img.naturalWidth / Math.max(1, window.innerWidth);
+      const sy = img.naturalHeight / Math.max(1, window.innerHeight);
+      const tmp = document.createElement('canvas');
+      tmp.width = Math.max(2, Math.round(rw / px));
+      tmp.height = Math.max(2, Math.round(rh / px));
+      const tctx = tmp.getContext('2d');
+      if (tctx) {
+        tctx.drawImage(
+          img,
+          rx * sx,
+          ry * sy,
+          rw * sx,
+          rh * sy,
+          0,
+          0,
+          tmp.width,
+          tmp.height
+        );
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(tmp, 0, 0, tmp.width, tmp.height, rx, ry, rw, rh);
+        ctx.imageSmoothingEnabled = true;
+      }
+      if (!alreadyOnScaledCanvas) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
+    }
+  } else if (a.kind === 'text') {
+    ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+    ctx.shadowColor = 'rgba(0,0,0,0.85)';
+    ctx.shadowBlur = 4;
+    ctx.fillStyle = a.color;
+    ctx.fillText(a.text, a.x, a.y + 6);
+  }
+
+  ctx.restore();
+}
+
+function computeRect(a: { x: number; y: number }, b: { x: number; y: number }): Rect | null {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  const width = Math.abs(b.x - a.x);
+  const height = Math.abs(b.y - a.y);
+  if (width < 4 || height < 4) return null;
+  return { x, y, width, height };
+}

@@ -1,0 +1,1002 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LAYOUT_SLOT_COUNT } from '../../shared/constants';
+import { computeWorkspaceLayout, getSingleViewportRect } from '../../shared/layout';
+import { DEFAULT_PROVIDERS } from '../../shared/providers';
+import {
+  AiInstance,
+  AppState,
+  SplitRatios,
+  WorkspaceTopTab,
+} from '../../shared/types';
+import {
+  IconBack,
+  IconBook,
+  IconBroadcast,
+  IconClose,
+  IconCommand,
+  IconExpand,
+  IconExternal,
+  IconForAll,
+  IconForward,
+  IconHistory,
+  IconHome,
+  IconLayout,
+  IconLock,
+  IconMoon,
+  IconNote,
+  IconPlus,
+  IconReload,
+  IconScissors,
+  IconSettings,
+  IconSparkle,
+  IconSwap,
+  IconVolume,
+} from '../shared/Icons';
+import { useThemeVars } from '../shared/useThemeVars';
+
+export const ShellApp: React.FC = () => {
+  const [state, setState] = useState<AppState | null>(null);
+  const [size, setSize] = useState({ width: 1300, height: 700 });
+  const [liveRatios, setLiveRatios] = useState<{ workspaceId: string; ratios: SplitRatios } | null>(null);
+  const [urlDraft, setUrlDraft] = useState('');
+  const [urlFocused, setUrlFocused] = useState(false);
+  const [broadcastDraft, setBroadcastDraft] = useState('');
+  const [findDraft, setFindDraft] = useState('');
+  const [dragTabIdx, setDragTabIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [editingWsId, setEditingWsId] = useState<string | null>(null);
+  const [editingWsName, setEditingWsName] = useState('');
+  const [brokenFavicons, setBrokenFavicons] = useState<Record<string, boolean>>({});
+  const findRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    window.forAll.getState().then(setState);
+    window.forAll.getContentSize().then(setSize);
+    const unState = window.forAll.onStateChanged((next) => {
+      setState(next);
+      setLiveRatios(null);
+    });
+    const unSize = window.forAll.onContentResized(setSize);
+    const unRatios = window.forAll.onLiveRatios(setLiveRatios);
+    return () => {
+      unState();
+      unSize();
+      unRatios();
+    };
+  }, []);
+
+  useThemeVars(
+    state?.settings.theme,
+    state?.settings.themeAppearance,
+    state?.systemPrefersDark ?? true,
+    state?.settings.animations ?? true,
+    state?.settings.lowEndMode ?? false
+  );
+
+  const activeTab = useMemo(() => {
+    if (!state) return undefined;
+    return state.topTabs.find((t) => t.id === state.activeTopTabId) || state.topTabs[0];
+  }, [state]);
+
+  const instanceMap = useMemo(() => {
+    const map = new Map<string, AiInstance>();
+    if (!state) return map;
+    for (const i of state.instances) map.set(i.id, i);
+    return map;
+  }, [state]);
+
+  const focusedInst = useMemo(() => {
+    if (!state) return undefined;
+    if (state.focusedInstanceId) {
+      const f = instanceMap.get(state.focusedInstanceId);
+      if (f) return f;
+    }
+    if (activeTab?.kind === 'single') return instanceMap.get(activeTab.instanceId);
+    if (activeTab?.kind === 'workspace') {
+      const firstId = activeTab.slotInstanceIds.find(Boolean);
+      return firstId ? instanceMap.get(firstId) : undefined;
+    }
+    return undefined;
+  }, [state, activeTab, instanceMap]);
+
+  useEffect(() => {
+    if (!urlFocused && focusedInst) {
+      setUrlDraft(focusedInst.url);
+    }
+  }, [focusedInst?.url, focusedInst?.id, urlFocused]);
+
+  useEffect(() => {
+    if (state?.findBarOpen) {
+      setTimeout(() => findRef.current?.focus(), 30);
+    }
+  }, [state?.findBarOpen]);
+
+  const workspaceLayout = useMemo(() => {
+    if (!state || !activeTab || activeTab.kind !== 'workspace') return null;
+    const ratios =
+      liveRatios && liveRatios.workspaceId === activeTab.id
+        ? liveRatios.ratios
+        : activeTab.ratios;
+    return computeWorkspaceLayout(
+      size.width,
+      size.height,
+      activeTab.layout,
+      ratios,
+      state.broadcastOpen,
+      state.findBarOpen
+    );
+  }, [state, activeTab, size, liveRatios]);
+
+  const singleRect = useMemo(
+    () => getSingleViewportRect(size.width, size.height, state?.findBarOpen),
+    [size, state?.findBarOpen]
+  );
+
+  if (!state) return null;
+
+  const isWs = activeTab?.kind === 'workspace';
+  const activeWs = isWs ? (activeTab as WorkspaceTopTab) : null;
+  const visibleCount = activeWs ? LAYOUT_SLOT_COUNT[activeWs.layout] : 0;
+  const visibleIds = activeWs
+    ? activeWs.slotInstanceIds.slice(0, visibleCount).filter((x): x is string => Boolean(x))
+    : focusedInst
+      ? [focusedInst.id]
+      : [];
+
+  const handleBroadcastSend = async () => {
+    const clean = broadcastDraft.trim();
+    if (!clean) return;
+    const targets = state.broadcastTargets.filter((id) => visibleIds.includes(id));
+    await window.forAll.broadcastPaste(clean, targets.length ? targets : visibleIds);
+  };
+
+  return (
+    <div className="shell-root">
+      {/* ── Top Browser-Style Tab Strip (warm espresso silhouette) ── */}
+      <div
+        className="tab-strip"
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).classList.contains('tab-strip') || (e.target as HTMLElement).classList.contains('tabs-scroll')) {
+            window.forAll.toggleMaximizeWindow();
+          }
+        }}
+      >
+        <button
+          className="brand-mark"
+          title="For All Command Palette (Ctrl+K)"
+          onClick={() => window.forAll.openOverlay({ mode: 'command-palette' })}
+        >
+          <IconForAll size={16} />
+        </button>
+
+        <div className="tabs-scroll">
+          {state.topTabs.map((tab, idx) => {
+            const isActive = activeTab?.id === tab.id;
+            const nextIsActive = state.topTabs[idx + 1]?.id === activeTab?.id;
+            const showSep = !isActive && !nextIsActive && idx < state.topTabs.length - 1;
+
+            if (tab.kind === 'single') {
+              const inst = instanceMap.get(tab.instanceId);
+              if (!inst) return null;
+              return (
+                <div
+                  key={tab.id}
+                  className={`tab-wrap ${isActive ? 'is-active' : ''} ${dragOverIdx === idx ? 'drag-over' : ''}`}
+                  draggable
+                  onDragStart={() => setDragTabIdx(idx)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverIdx(idx);
+                  }}
+                  onDragLeave={() => setDragOverIdx(null)}
+                  onDrop={() => {
+                    if (dragTabIdx !== null && dragTabIdx !== idx) {
+                      window.forAll.reorderTopTabs(dragTabIdx, idx);
+                    }
+                    setDragTabIdx(null);
+                    setDragOverIdx(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragTabIdx(null);
+                    setDragOverIdx(null);
+                  }}
+                >
+                  <div
+                    className="tab-item"
+                    title={`${inst.lastTitle}${inst.memoryMb ? ` · ${inst.memoryMb} MB` : ''}${inst.hibernated ? ' (Hibernated)' : ''}`}
+                    onClick={() => window.forAll.activateTopTab(tab.id)}
+                    onMouseDown={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        window.forAll.closeTopTab(tab.id);
+                      }
+                    }}
+                  >
+                    <div
+                      className="tab-icon"
+                      style={{
+                        background:
+                          inst.faviconUrl && !brokenFavicons[inst.faviconUrl]
+                            ? 'transparent'
+                            : inst.accent,
+                      }}
+                    >
+                      {inst.faviconUrl && !brokenFavicons[inst.faviconUrl] ? (
+                        <img
+                          src={inst.faviconUrl}
+                          alt=""
+                          onError={() =>
+                            setBrokenFavicons((prev) => ({
+                              ...prev,
+                              [inst.faviconUrl!]: true,
+                            }))
+                          }
+                        />
+                      ) : (
+                        inst.name.slice(0, 1).toUpperCase()
+                      )}
+                    </div>
+                    <span className="tab-title">{inst.lastTitle || inst.name}</span>
+                    {inst.hibernated && <span className="tab-sleep-dot" title="Hibernated (click to wake)" />}
+                    {inst.audioPlaying && (
+                      <button
+                        className="tab-close"
+                        title={inst.muted ? 'Unmute' : 'Mute'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.forAll.navAction(inst.id, 'toggleMute');
+                        }}
+                      >
+                        <IconVolume muted={inst.muted} size={12} />
+                      </button>
+                    )}
+                    <button
+                      className="tab-close"
+                      title="Close tab (Ctrl+W)"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        window.forAll.closeTopTab(tab.id);
+                      }}
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  </div>
+                  {showSep && <span className="tab-sep" />}
+                </div>
+              );
+            }
+
+            // Workspace tab
+            const slotColors = tab.slotInstanceIds
+              .slice(0, LAYOUT_SLOT_COUNT[tab.layout])
+              .map((id) => (id ? instanceMap.get(id)?.accent : undefined))
+              .filter(Boolean) as string[];
+
+            return (
+              <div
+                key={tab.id}
+                className={`tab-wrap workspace-tab ${isActive ? 'is-active' : ''} ${dragOverIdx === idx ? 'drag-over' : ''}`}
+                draggable
+                onDragStart={() => setDragTabIdx(idx)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverIdx(idx);
+                }}
+                onDragLeave={() => setDragOverIdx(null)}
+                onDrop={() => {
+                  if (dragTabIdx !== null && dragTabIdx !== idx) {
+                    window.forAll.reorderTopTabs(dragTabIdx, idx);
+                  }
+                  setDragTabIdx(null);
+                  setDragOverIdx(null);
+                }}
+                onDragEnd={() => {
+                  setDragTabIdx(null);
+                  setDragOverIdx(null);
+                }}
+              >
+                <div
+                  className="tab-item"
+                  title={`Split Workspace: ${tab.name}`}
+                  onClick={() => window.forAll.activateTopTab(tab.id)}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      window.forAll.closeTopTab(tab.id);
+                    }
+                  }}
+                >
+                  <span className="tab-ws-badge">
+                    <IconLayout mode={tab.layout} size={14} />
+                    {tab.locked && <IconLock locked size={11} />}
+                  </span>
+                  {editingWsId === tab.id ? (
+                    <input
+                      autoFocus
+                      className="url-input"
+                      style={{ fontSize: 12, padding: '0 4px', background: 'var(--input-bg)', borderRadius: 5 }}
+                      value={editingWsName}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setEditingWsName(e.target.value)}
+                      onBlur={() => {
+                        if (editingWsName.trim()) {
+                          window.forAll.renameWorkspace(tab.id, editingWsName.trim());
+                        }
+                        setEditingWsId(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          if (editingWsName.trim()) {
+                            window.forAll.renameWorkspace(tab.id, editingWsName.trim());
+                          }
+                          setEditingWsId(null);
+                        } else if (e.key === 'Escape') {
+                          setEditingWsId(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span
+                      className="tab-title"
+                      title="Double-click to rename workspace"
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setEditingWsId(tab.id);
+                        setEditingWsName(tab.name);
+                      }}
+                    >
+                      {tab.name}
+                    </span>
+                  )}
+                  <span className="tab-ws-dots">
+                    {slotColors.slice(0, 4).map((c, i) => (
+                      <span key={i} className="tab-ws-dot" style={{ background: c }} />
+                    ))}
+                  </span>
+                  <button
+                    className="tab-close"
+                    title="Close workspace tab"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      window.forAll.closeTopTab(tab.id);
+                    }}
+                  >
+                    <IconClose size={11} />
+                  </button>
+                </div>
+                {showSep && <span className="tab-sep" />}
+              </div>
+            );
+          })}
+
+          <button
+            className="tab-add-btn"
+            title="New AI Tab or Workspace (Ctrl+T)"
+            onClick={() => window.forAll.openOverlay({ mode: 'launcher' })}
+          >
+            <IconPlus size={15} />
+          </button>
+        </div>
+
+        <div className="drag-spacer" />
+
+        <div className="win-controls">
+          <button
+            className="win-btn"
+            title="Minimize"
+            onClick={() => window.forAll.minimizeWindow()}
+          >
+            <svg width="11" height="11" viewBox="0 0 12 12">
+              <rect x="1" y="5.5" width="10" height="1.2" fill="currentColor" />
+            </svg>
+          </button>
+          <button
+            className="win-btn"
+            title={state.isMaximized ? 'Restore' : 'Maximize'}
+            onClick={() => window.forAll.toggleMaximizeWindow()}
+          >
+            {state.isMaximized ? (
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="3" y="1.5" width="7.5" height="7.5" />
+                <path d="M1.5 4v6.5H8" />
+              </svg>
+            ) : (
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="1.5" y="1.5" width="9" height="9" />
+              </svg>
+            )}
+          </button>
+          <button
+            className="win-btn close"
+            title="Close For All"
+            onClick={() => window.forAll.closeWindow()}
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
+      </div>
+
+      {/* ── Compact Toolbar ── */}
+      <div className="toolbar">
+        <div className="tb-group">
+          <button
+            className="tb-btn"
+            disabled={!focusedInst || !focusedInst.canGoBack}
+            title="Back"
+            onClick={() => focusedInst && window.forAll.navAction(focusedInst.id, 'back')}
+          >
+            <IconBack />
+          </button>
+          <button
+            className="tb-btn"
+            disabled={!focusedInst || !focusedInst.canGoForward}
+            title="Forward"
+            onClick={() => focusedInst && window.forAll.navAction(focusedInst.id, 'forward')}
+          >
+            <IconForward />
+          </button>
+          <button
+            className="tb-btn"
+            disabled={!focusedInst}
+            title="Reload (Ctrl+R)"
+            onClick={() => focusedInst && window.forAll.navAction(focusedInst.id, 'reload')}
+          >
+            <IconReload />
+          </button>
+          <button
+            className="tb-btn"
+            disabled={!focusedInst}
+            title="Provider Home"
+            onClick={() => focusedInst && window.forAll.navAction(focusedInst.id, 'home')}
+          >
+            <IconHome />
+          </button>
+        </div>
+
+        <form
+          className="url-bar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (focusedInst && urlDraft.trim()) {
+              window.forAll.navigateToUrl(focusedInst.id, urlDraft.trim());
+              (document.activeElement as HTMLElement)?.blur();
+            }
+          }}
+        >
+          <span
+            className="url-dot"
+            style={{ background: focusedInst?.accent || 'var(--text-muted)' }}
+          />
+          <input
+            className="url-input"
+            value={urlDraft}
+            placeholder={focusedInst ? focusedInst.url : 'Open an AI tab or workspace...'}
+            onFocus={() => setUrlFocused(true)}
+            onBlur={() => setUrlFocused(false)}
+            onChange={(e) => setUrlDraft(e.target.value)}
+          />
+          {focusedInst && (focusedInst.providerId === 'gemini' || focusedInst.googleLoginBlocked) && (
+            <button
+              type="button"
+              className="url-chrome-btn"
+              title="Open in Chrome Window (required for Google Sign-In)"
+              onClick={() => window.forAll.openInChrome(focusedInst.url)}
+            >
+              Open in Chrome
+            </button>
+          )}
+        </form>
+
+        {/* Single / Dual / Triple / Quad Quick Switch */}
+        <div className="mode-switch" title="Switch View Mode (Ctrl+Shift+1..4)">
+          <button
+            className={`mode-btn ${!isWs ? 'active' : ''}`}
+            title="Individual Tab Mode (Ctrl+Shift+1)"
+            onClick={() => window.forAll.switchModeQuick('single')}
+          >
+            <IconLayout mode="single" size={13} />
+          </button>
+          <button
+            className={`mode-btn ${activeWs?.layout === 'dual' ? 'active' : ''}`}
+            title="Dual Tile (Ctrl+Shift+2)"
+            onClick={() => window.forAll.switchModeQuick('dual')}
+          >
+            <IconLayout mode="dual" size={13} />
+          </button>
+          <button
+            className={`mode-btn ${activeWs?.layout === 'triple-cols' ? 'active' : ''}`}
+            title="Triple Tile — 3 Columns (Ctrl+Shift+3)"
+            onClick={() => window.forAll.switchModeQuick('triple-cols')}
+          >
+            <IconLayout mode="triple-cols" size={13} />
+          </button>
+          <button
+            className={`mode-btn ${activeWs?.layout === 'triple-main-right' ? 'active' : ''}`}
+            title="Triple Tile — Main + 2 Stacked"
+            onClick={() => window.forAll.switchModeQuick('triple-main-right')}
+          >
+            <IconLayout mode="triple-main-right" size={13} />
+          </button>
+          <button
+            className={`mode-btn ${activeWs?.layout === 'quad' ? 'active' : ''}`}
+            title="Quad Tile — 2×2 (Ctrl+Shift+4)"
+            onClick={() => window.forAll.switchModeQuick('quad')}
+          >
+            <IconLayout mode="quad" size={13} />
+          </button>
+        </div>
+
+        <div className="tb-group">
+          {isWs && activeWs && (
+            <>
+              <button
+                className={`tb-btn ${activeWs.locked ? 'active' : ''}`}
+                title={activeWs.locked ? 'Unlock Workspace Dividers' : 'Lock Workspace Dividers'}
+                onClick={() => window.forAll.toggleWorkspaceLock(activeWs.id)}
+              >
+                <IconLock locked={activeWs.locked} size={13} />
+              </button>
+              <button
+                className={`tb-btn ${state.broadcastOpen ? 'active' : ''}`}
+                title={`Broadcast Prompt Bar (${state.settings.hotkeys.broadcast})`}
+                onClick={() => window.forAll.toggleBroadcastBar()}
+              >
+                <IconBroadcast />
+              </button>
+            </>
+          )}
+          <button
+            className="tb-btn"
+            title={`Prompt Optimizer (${state.settings.hotkeys.promptOptimizer})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'optimizer' })}
+          >
+            <IconSparkle />
+          </button>
+          <button
+            className="tb-btn"
+            title={`Cross-AI Scratchpad (${state.settings.hotkeys.scratchpad})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'scratchpad' })}
+          >
+            <IconNote />
+          </button>
+          <button
+            className="tb-btn"
+            title={`Clip & Snip History (${state.settings.hotkeys.history})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'history' })}
+          >
+            <IconHistory />
+          </button>
+          <button
+            className="tb-btn"
+            title={`Prompt Library (${state.settings.hotkeys.prompts})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'prompts' })}
+          >
+            <IconBook />
+          </button>
+          <button
+            className="tb-btn"
+            title={`Snip Screen (${state.settings.hotkeys.snip})`}
+            onClick={() => window.forAll.startSnip()}
+          >
+            <IconScissors />
+          </button>
+          <button
+            className="tb-btn"
+            title={`Command Palette (${state.settings.hotkeys.commandPalette})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'command-palette' })}
+          >
+            <IconCommand />
+          </button>
+          {state.settings.showMemoryPill && state.memory.totalAppMb > 0 && (
+            <button
+              className={`mem-pill ${(state.memory.privateTotalMb || state.memory.totalAppMb) > 1500 ? 'warn' : ''}`}
+              title={`Private RAM: ${state.memory.privateTotalMb || state.memory.totalAppMb} MB · Working set (incl. shared DLLs): ${state.memory.totalAppMb} MB — click to optimize RAM & clear caches`}
+              onClick={() => window.forAll.optimizeMemoryNow()}
+            >
+              {state.memory.privateTotalMb || state.memory.totalAppMb} MB
+            </button>
+          )}
+          <button
+            className="tb-btn"
+            title="Settings & Themes"
+            onClick={() => window.forAll.openOverlay({ mode: 'settings' })}
+          >
+            <IconSettings />
+          </button>
+        </div>
+      </div>
+
+      {focusedInst?.isLoading && <div className="loading-bar" />}
+
+      {/* ── Find Bar (always mounted for buttery open + close animation!) ── */}
+      <form
+        className={`find-bar ${state.findBarOpen ? 'is-open' : 'is-closed'}`}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (focusedInst && findDraft) {
+            window.forAll.findInPage(focusedInst.id, findDraft, true);
+          }
+        }}
+      >
+        <input
+          ref={findRef}
+          className="find-input"
+          placeholder="Find in active pane..."
+          value={findDraft}
+          onChange={(e) => {
+            setFindDraft(e.target.value);
+            if (focusedInst) {
+              if (e.target.value) window.forAll.findInPage(focusedInst.id, e.target.value, true);
+              else window.forAll.stopFindInPage(focusedInst.id);
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="tb-btn"
+          onClick={() => focusedInst && findDraft && window.forAll.findInPage(focusedInst.id, findDraft, false)}
+        >
+          Prev
+        </button>
+        <button
+          type="button"
+          className="tb-btn"
+          onClick={() => focusedInst && findDraft && window.forAll.findInPage(focusedInst.id, findDraft, true)}
+        >
+          Next
+        </button>
+        <button
+          type="button"
+          className="tb-btn"
+          onClick={() => {
+            if (focusedInst) window.forAll.stopFindInPage(focusedInst.id);
+            window.forAll.toggleFindBar(false);
+          }}
+        >
+          <IconClose />
+        </button>
+      </form>
+
+      {/* ── Empty State (no tabs open) ── */}
+      {!activeTab && (
+        <div className="shell-empty-state">
+          <IconForAll size={44} />
+          <div style={{ fontSize: 18, fontWeight: 600 }}>For All</div>
+          <div style={{ color: 'var(--text-secondary)', maxWidth: 420, textAlign: 'center' }}>
+            Open any AI website in its own persistent session, or launch a Dual, Triple, or Quad split workspace.
+          </div>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button
+              className="primary-btn"
+              onClick={() => window.forAll.openOverlay({ mode: 'launcher' })}
+            >
+              <IconPlus size={14} /> Open AI Tab
+            </button>
+            <button
+              className="slot-pick-chip"
+              onClick={() => window.forAll.createWorkspace({ layout: 'dual' })}
+            >
+              <IconLayout mode="dual" /> Dual Split
+            </button>
+            <button
+              className="slot-pick-chip"
+              onClick={() => window.forAll.createWorkspace({ layout: 'quad' })}
+            >
+              <IconLayout mode="quad" /> Quad Split
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Single Tab Hibernated Fallback ── */}
+      {activeTab?.kind === 'single' && (() => {
+        const inst = instanceMap.get(activeTab.instanceId);
+        if (!inst?.hibernated) return null;
+        return (
+          <div
+            className="hibernated-banner"
+            style={{
+              left: singleRect.x,
+              top: singleRect.y,
+              width: singleRect.width,
+              height: singleRect.height,
+            }}
+          >
+            <IconMoon size={28} />
+            <div style={{ fontSize: 15, fontWeight: 600 }}>{inst.name} is hibernated to save RAM</div>
+            <button className="primary-btn" onClick={() => window.forAll.wakeInstance(inst.id)}>
+              Wake Tab
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* ── Split Workspace Headers, Empty Slots & Draggable Dividers ── */}
+      {activeWs && workspaceLayout && (
+        <>
+          {workspaceLayout.slots.map((slot) => {
+            const instId = activeWs.slotInstanceIds[slot.index];
+            const inst = instId ? instanceMap.get(instId) : undefined;
+            const isFocused = Boolean(inst && state.focusedInstanceId === inst.id);
+
+            return (
+              <React.Fragment key={`slot-${slot.index}`}>
+                <div
+                  className={`tile-header ${isFocused ? 'focused' : ''}`}
+                  style={{
+                    left: slot.headerRect.x,
+                    top: slot.headerRect.y,
+                    width: slot.headerRect.width,
+                    height: slot.headerRect.height,
+                  }}
+                  onClick={() => inst && window.forAll.focusInstance(inst.id)}
+                >
+                  <span
+                    className="tile-dot"
+                    style={{ background: inst?.accent || 'var(--text-muted)' }}
+                  />
+                  <span className="tile-title">
+                    {inst ? inst.lastTitle || inst.name : `Empty Slot ${slot.index + 1}`}
+                  </span>
+                  {inst && slot.headerRect.width >= 310 && (
+                    <span className="tile-zoom-pill" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        className="tile-zoom-btn"
+                        title="Zoom out"
+                        onClick={() => window.forAll.navAction(inst.id, 'zoomOut')}
+                      >
+                        −
+                      </button>
+                      <button
+                        className="tile-zoom-val"
+                        title="Reset zoom to 100%"
+                        onClick={() => window.forAll.navAction(inst.id, 'zoomReset')}
+                      >
+                        {Math.round((inst.zoomFactor || 1) * 100)}%
+                      </button>
+                      <button
+                        className="tile-zoom-btn"
+                        title="Zoom in"
+                        onClick={() => window.forAll.navAction(inst.id, 'zoomIn')}
+                      >
+                        +
+                      </button>
+                    </span>
+                  )}
+                  {inst?.memoryMb ? <span className="tile-mem">{inst.memoryMb}M</span> : null}
+                  {inst?.providerId === 'gemini' && (
+                    <button
+                      className="tile-action"
+                      title="Open Gemini in Chrome Window"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        window.forAll.openInChrome(inst.url);
+                      }}
+                    >
+                      <IconExternal size={12} />
+                    </button>
+                  )}
+                  <button
+                    className="tile-action"
+                    title="Choose or swap AI for this slot"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      window.forAll.openOverlay({
+                        mode: 'slot-picker',
+                        workspaceId: activeWs.id,
+                        slotIndex: slot.index,
+                      });
+                    }}
+                  >
+                    <IconSwap size={12} />
+                  </button>
+                  {inst && (
+                    <>
+                      <button
+                        className="tile-action"
+                        title="Reload pane"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.forAll.navAction(inst.id, 'reload');
+                        }}
+                      >
+                        <IconReload size={11} />
+                      </button>
+                      <button
+                        className="tile-action"
+                        title="Open in Individual Tab Mode"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.forAll.promoteInstanceToSingle(inst.id);
+                        }}
+                      >
+                        <IconExpand size={11} />
+                      </button>
+                      <button
+                        className="tile-action"
+                        title="Hibernate pane to save RAM"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.forAll.hibernateInstance(inst.id);
+                        }}
+                      >
+                        <IconMoon size={11} />
+                      </button>
+                      <button
+                        className="tile-action"
+                        title="Remove from slot"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.forAll.assignSlot(activeWs.id, slot.index, null);
+                        }}
+                      >
+                        <IconClose size={11} />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {!inst && (
+                  <div
+                    className="empty-slot-card"
+                    style={{
+                      left: slot.webRect.x,
+                      top: slot.webRect.y,
+                      width: slot.webRect.width,
+                      height: slot.webRect.height,
+                    }}
+                  >
+                    <div className="empty-slot-title">Assign an AI to Slot {slot.index + 1}</div>
+                    <div className="empty-slot-grid">
+                      {state.instances
+                        .filter((x) => !activeWs.slotInstanceIds.slice(0, visibleCount).includes(x.id))
+                        .slice(0, 4)
+                        .map((openInst) => (
+                          <button
+                            key={openInst.id}
+                            className="slot-pick-chip"
+                            onClick={() => window.forAll.assignSlot(activeWs.id, slot.index, openInst.id)}
+                          >
+                            <span className="tile-dot" style={{ background: openInst.accent }} />
+                            Reuse {openInst.name}
+                          </button>
+                        ))}
+                      {DEFAULT_PROVIDERS.slice(0, 5).map((p) => (
+                        <button
+                          key={p.id}
+                          className="slot-pick-chip"
+                          onClick={() =>
+                            window.forAll.createAiTab(p.id, {
+                              assignWorkspaceSlot: { workspaceId: activeWs.id, slotIndex: slot.index },
+                            })
+                          }
+                        >
+                          <span className="tile-dot" style={{ background: p.accent }} />
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {inst?.hibernated && (
+                  <div
+                    className="hibernated-banner"
+                    style={{
+                      left: slot.webRect.x,
+                      top: slot.webRect.y,
+                      width: slot.webRect.width,
+                      height: slot.webRect.height,
+                    }}
+                  >
+                    <IconMoon size={22} />
+                    <span>{inst.name} is hibernated</span>
+                    <button
+                      className="primary-btn"
+                      onClick={() => window.forAll.wakeInstance(inst.id)}
+                    >
+                      Wake Pane
+                    </button>
+                  </div>
+                )}
+              </React.Fragment>
+            );
+          })}
+
+          {/* Physical 6px gutters exposed between native WebContentsViews */}
+          {workspaceLayout.dividers.map((div) =>
+            div.axis === 'xy' ? (
+              <div
+                key={div.id}
+                className={`divider-crosshair ${activeWs.locked ? 'is-locked' : ''}`}
+                title={activeWs.locked ? 'Layout locked — unlock in toolbar to resize' : 'Drag to resize all 4 panes · Double-click to reset'}
+                style={{
+                  left: div.rect.x,
+                  top: div.rect.y,
+                  width: div.rect.width,
+                  height: div.rect.height,
+                  cursor: activeWs.locked ? 'default' : div.cursor,
+                }}
+                onPointerDown={(e) => {
+                  if (activeWs.locked) return;
+                  e.preventDefault();
+                  window.forAll.startDividerDrag(div.id, div.cursor);
+                }}
+                onDoubleClick={() => !activeWs.locked && window.forAll.resetDivider(activeWs.id, div.id)}
+              />
+            ) : (
+              <div
+                key={div.id}
+                className={`divider-gutter axis-${div.axis} ${activeWs.locked ? 'is-locked' : ''}`}
+                title={activeWs.locked ? 'Layout locked — unlock in toolbar to resize' : 'Drag to resize · Double-click to reset'}
+                style={{
+                  left: div.rect.x,
+                  top: div.rect.y,
+                  width: div.rect.width,
+                  height: div.rect.height,
+                  cursor: activeWs.locked ? 'default' : div.cursor,
+                }}
+                onPointerDown={(e) => {
+                  if (activeWs.locked) return;
+                  e.preventDefault();
+                  window.forAll.startDividerDrag(div.id, div.cursor);
+                }}
+                onDoubleClick={() => !activeWs.locked && window.forAll.resetDivider(activeWs.id, div.id)}
+              />
+            )
+          )}
+        </>
+      )}
+
+      {/* ── Broadcast Prompt Bar (always mounted for buttery open + close animation!) ── */}
+      <div className={`broadcast-bar ${isWs && state.broadcastOpen ? 'is-open' : 'is-closed'}`}>
+        <div className="broadcast-targets">
+          {visibleIds.map((id) => {
+            const inst = instanceMap.get(id);
+            if (!inst) return null;
+            const on = state.broadcastTargets.includes(id);
+            return (
+              <button
+                key={id}
+                className={`broadcast-chip ${on ? 'on' : ''}`}
+                onClick={() => {
+                  const next = on
+                    ? state.broadcastTargets.filter((x) => x !== id)
+                    : [...state.broadcastTargets, id];
+                  window.forAll.setBroadcastTargets(next);
+                }}
+              >
+                <span className="tile-dot" style={{ background: inst.accent }} />
+                {inst.name}
+              </button>
+            );
+          })}
+        </div>
+        <input
+          className="broadcast-input"
+          placeholder="Type one prompt → copies & pastes into focused chat boxes (you click Send)..."
+          value={broadcastDraft}
+          onChange={(e) => setBroadcastDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              handleBroadcastSend();
+            }
+          }}
+        />
+        <button className="primary-btn" onClick={handleBroadcastSend}>
+          <IconBroadcast size={12} /> Paste to Selected
+        </button>
+        <button
+          className="tb-btn"
+          title="Close Broadcast Bar"
+          onClick={() => window.forAll.toggleBroadcastBar(false)}
+        >
+          <IconClose />
+        </button>
+      </div>
+
+      {/* Toasts now render in a dedicated topmost floating toastView so they never hide behind AI WebContentsViews */}
+    </div>
+  );
+};
