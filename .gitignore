@@ -1,0 +1,13 @@
+# Dependencies (restore with `npm install`)
+node_modules/
+
+# Compiled outputs & installers (rebuild with `npm run build` / `npm run dist:win`)
+out/
+dist/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
