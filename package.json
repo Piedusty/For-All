@@ -12,7 +12,9 @@
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "start": "npm run build && electron .",
     "dev:start": "electron .",
-    "dist:win": "npm run build && electron-builder --win nsis"
+    "dist:win": "npm run build && electron-builder --win nsis",
+    "dist:linux": "npm run build && electron-builder --linux tar.gz",
+    "dist:linux:all": "npm run build && electron-builder --linux deb AppImage tar.gz"
   },
   "dependencies": {
     "react": "^19.0.0",
@@ -70,6 +72,50 @@
       "uninstallerIcon": "assets/icons/for-all.ico",
       "installerHeaderIcon": "assets/icons/for-all.ico",
       "artifactName": "For-All-Setup-${version}.exe"
+    },
+    "linux": {
+      "executableName": "for-all",
+      "icon": "assets/icons/icon-256.png",
+      "category": "Utility",
+      "maintainer": "For All <noreply@example.com>",
+      "target": [
+        {
+          "target": "deb",
+          "arch": ["x64"]
+        },
+        {
+          "target": "AppImage",
+          "arch": ["x64"]
+        },
+        {
+          "target": "tar.gz",
+          "arch": ["x64"]
+        }
+      ],
+      "desktop": {
+        "entry": {
+          "Name": "For All",
+          "Comment": "Zero-API Multi-AI Desktop Workspace",
+          "StartupWMClass": "For All",
+          "Terminal": "false"
+        }
+      }
+    },
+    "deb": {
+      "artifactName": "for-all-${version}-amd64.deb",
+      "depends": [
+        "libgtk-3-0",
+        "libnss3",
+        "libasound2 | libasound2t64",
+        "libgbm1",
+        "libxss1",
+        "libxtst6",
+        "libnotify4",
+        "xdg-utils"
+      ]
+    },
+    "appImage": {
+      "artifactName": "For-All-${version}-x86_64.AppImage"
     }
   }
 }

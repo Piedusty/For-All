@@ -23,6 +23,15 @@ if (!gotLock) {
     app.disableHardwareAcceleration();
   }
 
+  // Linux / ChromeOS Flex Crostini smoothness (native Sommelier Wayland + GPU rasterization)
+  if (process.platform === 'linux') {
+    app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+    app.commandLine.appendSwitch('enable-features', 'UseOzonePlatform,WaylandWindowDecorations');
+    if (!bootFlags.softwareRendering) {
+      app.commandLine.appendSwitch('enable-gpu-rasterization');
+    }
+  }
+
   // Real Chromium low-end RAM/CPU switches (must be applied before app.whenReady())
   if (bootFlags.lowEndMode) {
     app.commandLine.appendSwitch('enable-low-end-device-mode');

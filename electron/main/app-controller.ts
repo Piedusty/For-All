@@ -432,11 +432,12 @@ export class AppController {
   }
 
   private resolveIconPath(): string | undefined {
+    const iconFile = process.platform === 'win32' ? 'for-all.ico' : 'icon-256.png';
     const candidates = [
-      // Packaged NSIS installer location (outside app.asar so Tray & Notification can read it natively)
-      process.resourcesPath ? path.join(process.resourcesPath, 'icons', 'for-all.ico') : '',
-      path.resolve(__dirname, '../../../../assets/icons/for-all.ico'),
-      path.resolve(process.cwd(), 'assets/icons/for-all.ico'),
+      // Packaged installer location (outside app.asar so Tray & Notification can read it natively)
+      process.resourcesPath ? path.join(process.resourcesPath, 'icons', iconFile) : '',
+      path.resolve(__dirname, `../../../../assets/icons/${iconFile}`),
+      path.resolve(process.cwd(), `assets/icons/${iconFile}`),
     ].filter(Boolean);
     return candidates.find((p) => fs.existsSync(p));
   }
