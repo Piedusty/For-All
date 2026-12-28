@@ -43,29 +43,32 @@ export function estimateTokens(text: string): number {
 }
 
 const FILLER_PATTERNS: Array<[RegExp, string | ((m: string) => string)]> = [
-  [/\b(hey|hi|hello|dear ai|bro|please|kindly|could you please|can you please|would you mind|i was wondering if you could|i would really like you to|i need you to)\b[,\s]*/gi, ''],
-  [/\b(can you|could you|would you|will you)\s+/gi, ''],
-  [/\b(basically|actually|honestly|literally|just|really|very very|kind of|sort of|maybe perhaps|in order to)\b\s+/gi, (m: string) => {
+  [/^(?:(?:hey|hi|hello|dear ai|bro|can you please|could you please|would you mind|i was wondering if you could|i would really like you to|i need you to|can you|could you|would you|will you|please|kindly)\b[,!\s]*)+/i, ''],
+  [/\b(?:please|kindly)\b[,\s]+/gi, ''],
+  [/\b(?:basically|actually|honestly|literally|kind of|sort of|maybe perhaps|in order to)\b[ \t]+/gi, (m: string) => {
     const low = m.trim().toLowerCase();
     return low === 'in order to' ? 'to ' : '';
   }],
-  [/\b(make it so that|the thing is that|what i mean is|as you know)\b[,\s]*/gi, ''],
-  [/\b(thank you so much|thanks in advance|thank you|thanks|appreciate it)[.!\s]*$/gi, ''],
-  [/\s{2,}/g, ' '],
+  [/\b(?:make it so that|the thing is that|what i mean is|as you know)\b[,\s]*/gi, ''],
+  [/\b(?:thank you so much|thanks in advance|thank you|thanks|appreciate it)[.!\s]*$/i, ''],
+  [/[ \t]{2,}/g, ' '],
   [/\n{3,}/g, '\n\n'],
 ];
 
 function stripFiller(raw: string): string {
-  let out = raw.trim();
-  for (const [re, rep] of FILLER_PATTERNS) {
-    if (typeof rep === 'string') {
-      out = out.replace(re, rep);
-    } else {
-      out = out.replace(re, rep);
+  // Preserve fenced code blocks verbatim so code/strings are never altered
+  const segments = raw.trim().split(/(```[\s\S]*?```)/g);
+  const cleanedSegments = segments.map((seg, idx) => {
+    if (idx % 2 === 1) return seg;
+    let out = seg;
+    for (const [re, rep] of FILLER_PATTERNS) {
+      out = typeof rep === 'string' ? out.replace(re, rep) : out.replace(re, rep);
     }
-  }
+    return out;
+  });
+  let out = cleanedSegments.join('');
   out = out.replace(/^[,\s.:;-]+/, '').trim();
-  if (out.length > 0) {
+  if (out.length > 0 && !out.startsWith('```')) {
     out = out.charAt(0).toUpperCase() + out.slice(1);
   }
   return out;
@@ -182,19 +185,22 @@ export function buildOptimizerMetaPrompt(
           ? 'Optimize for senior-level engineering output: exact requirements, edge cases, minimal diff, clean code.'
           : 'Optimize for rigorous reasoning: explicit criteria, assumptions, trade-offs, and structured verdict.';
 
-  return [
+  const lines = [
     'Rewrite the user request below into ONE optimized prompt ready to paste into another AI.',
     `Goal: ${goalDesc}`,
     'Rules:',
     '- Preserve 100% of the user intent, language, and constraints (add brief clarity placeholders only if a critical detail is missing).',
     '- Cut filler, repetition, and polite fluff to save tokens.',
     '- Prioritize output quality over tiny token counts.',
-    customRule.trim() ? `- Extra user rule: ${customRule.trim()}` : '',
+  ];
+  if (customRule.trim()) {
+    lines.push(`- Extra user rule: ${customRule.trim()}`);
+  }
+  lines.push(
     '- Return ONLY the final rewritten prompt inside a single plain text block. Do NOT answer the request itself.',
     '',
     'User request:',
-    `"""\n${rawInput.trim()}\n"""`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+    `"""\n${rawInput.trim()}\n"""`
+  );
+  return lines.join('\n');
 }

@@ -1,6 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
 import { BaseWindow, shell, session, WebContentsView } from 'electron';
+import { isCrostiniLinux } from './linux-env';
 
 const ALLOWED_PERMISSIONS = new Set([
   'clipboard-read',
@@ -32,13 +33,43 @@ const AUTH_POPUP_HOST_PATTERNS = [
   /(^|\.)qwen\.ai$/i,
   /(^|\.)meta\.ai$/i,
   /(^|\.)facebook\.com$/i,
+  /(^|\.)duck\.ai$/i,
+  /(^|\.)duckduckgo\.com$/i,
   /(^|\.)stripe\.com$/i,
 ];
+
+const TWO_LEVEL_PUBLIC_SUFFIXES = new Set([
+  'co',
+  'com',
+  'org',
+  'net',
+  'ac',
+  'gov',
+  'edu',
+  'mil',
+  'ne',
+  'or',
+  'go',
+]);
 
 function getBaseDomain(hostname: string): string {
   const parts = hostname.toLowerCase().split('.').filter(Boolean);
   if (parts.length <= 2) return parts.join('.');
+  const last = parts[parts.length - 1];
+  const secondLast = parts[parts.length - 2];
+  if (last.length === 2 && TWO_LEVEL_PUBLIC_SUFFIXES.has(secondLast) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
   return parts.slice(-2).join('.');
+}
+
+function isSafeHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 export function findChromeExecutable(): string | null {
@@ -58,24 +89,40 @@ export function findChromeExecutable(): string | null {
             '/usr/bin/chromium',
             '/usr/bin/chromium-browser',
             '/usr/bin/brave-browser',
+            '/usr/bin/brave',
+            '/snap/bin/google-chrome',
             '/snap/bin/chromium',
+            '/snap/bin/brave',
+            '/var/lib/flatpak/exports/bin/com.google.Chrome',
+            '/var/lib/flatpak/exports/bin/org.chromium.Chromium',
+            '/var/lib/flatpak/exports/bin/com.brave.Browser',
           ]
         : ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
   return candidates.filter(Boolean).find((p) => fs.existsSync(p)) || null;
 }
 
 export function openUrlInChromeApp(url: string): boolean {
+  const safeUrl = (url || '').trim();
+  if (!isSafeHttpUrl(safeUrl)) return false;
+  // On ChromeOS Flex Crostini, garcon-url-handler opens links directly in the signed-in host Chrome browser!
+  if (isCrostiniLinux()) {
+    shell.openExternal(safeUrl).catch(() => {});
+    return false;
+  }
   const chrome = findChromeExecutable();
   if (!chrome) {
-    shell.openExternal(url);
+    shell.openExternal(safeUrl).catch(() => {});
     return false;
   }
   try {
-    const child = spawn(chrome, [`--app=${url}`], { detached: true, stdio: 'ignore' });
+    const child = spawn(chrome, [`--app=${safeUrl}`], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {
+      shell.openExternal(safeUrl).catch(() => {});
+    });
     child.unref();
     return true;
   } catch {
-    shell.openExternal(url);
+    shell.openExternal(safeUrl).catch(() => {});
     return false;
   }
 }
@@ -145,18 +192,29 @@ export class SessionRegistry {
     parent: BaseWindow,
     partition: string,
     url: string,
-    titleHint = 'Sign In'
+    titleHint = 'Sign In',
+    onGoogleBlocked?: (blockedUrl: string) => void
   ): void {
+    if (!isSafeHttpUrl(url)) return;
+    if (this.isGoogleAccountsUrl(url)) {
+      onGoogleBlocked?.(url);
+      return;
+    }
+
     const popup = new BaseWindow({
       parent,
       width: 520,
       height: 680,
       minWidth: 400,
       minHeight: 500,
+      resizable: true,
       title: titleHint,
       autoHideMenuBar: true,
       backgroundColor: '#1a1a1d',
     });
+    if (process.platform === 'linux') {
+      popup.removeMenu();
+    }
 
     const childView = new WebContentsView({
       webPreferences: {
@@ -168,26 +226,58 @@ export class SessionRegistry {
     });
     popup.contentView.addChildView(childView);
 
+    let resizeTimer: NodeJS.Timeout | null = null;
     const resize = () => {
       if (popup.isDestroyed()) return;
-      const [w, h] = popup.getContentSize();
-      childView.setBounds({ x: 0, y: 0, width: w, height: h });
+      const cb = popup.getContentBounds();
+      childView.setBounds({
+        x: 0,
+        y: 0,
+        width: Math.max(100, Math.round(cb.width)),
+        height: Math.max(100, Math.round(cb.height)),
+      });
+    };
+    const scheduleResize = () => {
+      resize();
+      if (process.platform === 'linux') {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          resizeTimer = null;
+          resize();
+        }, 120);
+      }
     };
     resize();
-    popup.on('resize', resize);
+    popup.on('resize', scheduleResize);
+
+    const checkGoogle = (e: Electron.Event, navUrl: string) => {
+      if (this.isGoogleAccountsUrl(navUrl)) {
+        e.preventDefault();
+        if (!popup.isDestroyed()) popup.close();
+        onGoogleBlocked?.(url);
+      }
+    };
+    childView.webContents.on('will-navigate', checkGoogle);
+    childView.webContents.on('will-redirect', checkGoogle);
 
     childView.webContents.on('page-title-updated', (_e, title) => {
       if (!popup.isDestroyed() && title) popup.setTitle(title);
     });
 
     childView.webContents.setWindowOpenHandler(({ url: nested }) => {
-      if (nested.startsWith('http://') || nested.startsWith('https://')) {
+      if (this.isGoogleAccountsUrl(nested)) {
+        if (!popup.isDestroyed()) popup.close();
+        onGoogleBlocked?.(url);
+        return { action: 'deny' };
+      }
+      if (isSafeHttpUrl(nested) && !popup.isDestroyed()) {
         childView.webContents.loadURL(nested).catch(() => {});
       }
       return { action: 'deny' };
     });
 
     popup.on('closed', () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
       if (!childView.webContents.isDestroyed()) {
         childView.webContents.close({ waitForBeforeUnload: false });
       }

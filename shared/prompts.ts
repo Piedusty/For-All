@@ -82,5 +82,5 @@ export function fillPromptTemplate(template: string, inputText = ''): string {
   if (!clean) {
     return template.replace(/\{\{input\}\}|\{\{selection\}\}|\{\{page\}\}/g, '[Paste text here]');
   }
-  return template.replace(/\{\{input\}\}|\{\{selection\}\}|\{\{page\}\}/g, clean);
+  return template.replace(/\{\{input\}\}|\{\{selection\}\}|\{\{page\}\}/g, () => clean);
 }

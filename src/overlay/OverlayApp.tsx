@@ -14,7 +14,7 @@ import {
 import { BUILTIN_PROMPTS, fillPromptTemplate, PROMPT_CATEGORIES } from '../../shared/prompts';
 import { DEFAULT_PROVIDERS } from '../../shared/providers';
 import { ThemeAppearance, THEMES } from '../../shared/themes';
-import { AppState, LayoutMode, Rect, WorkspaceTopTab } from '../../shared/types';
+import { AppState, LayoutMode, LocalToolsStatus, Rect, WorkspaceTopTab } from '../../shared/types';
 import {
   IconCheck,
   IconClose,
@@ -35,8 +35,21 @@ export const OverlayApp: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null);
 
   useEffect(() => {
-    window.forAll.getState().then(setState);
-    return window.forAll.onStateChanged(setState);
+    let gotLive = false;
+    window.forAll.getState().then((s) => {
+      if (!gotLive) setState(s);
+    });
+    const unState = window.forAll.onStateChanged((next) => {
+      gotLive = true;
+      setState(next);
+    });
+    const unMem = window.forAll.onMemoryUpdated((mem) => {
+      setState((prev) => (prev ? { ...prev, memory: mem } : prev));
+    });
+    return () => {
+      unState();
+      unMem();
+    };
   }, []);
 
   useThemeVars(
@@ -59,15 +72,7 @@ export const OverlayApp: React.FC = () => {
   const { overlay } = state;
 
   if (overlay.mode === 'drag-shield') {
-    return (
-      <div
-        className="drag-shield"
-        style={{ cursor: overlay.cursor || 'col-resize' }}
-        onPointerUp={() => window.forAll.finishDividerDrag()}
-        onMouseUp={() => window.forAll.finishDividerDrag()}
-        onPointerCancel={() => window.forAll.finishDividerDrag()}
-      />
-    );
+    return <DragShield cursor={overlay.cursor || 'col-resize'} />;
   }
 
   if (overlay.mode === 'snip') return <SnipOverlay dataUrl={overlay.snipDataUrl || ''} />;
@@ -88,6 +93,45 @@ export const OverlayApp: React.FC = () => {
   }
   if (overlay.mode === 'settings') return <SettingsModal state={state} />;
   return null;
+};
+
+const DragShield: React.FC<{ cursor: string }> = ({ cursor }) => {
+  const lastSentRef = useRef(0);
+
+  useEffect(() => {
+    const finish = () => window.forAll.finishDividerDrag();
+    window.addEventListener('mouseup', finish);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    return () => {
+      window.removeEventListener('mouseup', finish);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+    };
+  }, []);
+
+  return (
+    <div
+      className="drag-shield"
+      style={{ cursor }}
+      onPointerDown={(e) => {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }}
+      onPointerMove={(e) => {
+        const now = performance.now();
+        if (now - lastSentRef.current < 16) return;
+        lastSentRef.current = now;
+        window.forAll.moveDividerDrag(e.clientX, e.clientY);
+      }}
+      onPointerUp={() => window.forAll.finishDividerDrag()}
+      onMouseUp={() => window.forAll.finishDividerDrag()}
+      onPointerCancel={() => window.forAll.finishDividerDrag()}
+    />
+  );
 };
 
 const Toggle: React.FC<{ on: boolean; onToggle: () => void; label?: string }> = ({
@@ -129,7 +173,9 @@ const OptimizerModal: React.FC<{ state: AppState }> = ({ state }) => {
   const selectedProvider =
     DEFAULT_PROVIDERS.find((p) => p.id === providerId) || DEFAULT_PROVIDERS[1];
 
-  const emailFriendlyProviders = DEFAULT_PROVIDERS.filter((p) => p.id !== 'gemini');
+  const emailFriendlyProviders = DEFAULT_PROVIDERS.filter(
+    (p) => p.id !== 'gemini' && p.authNote !== 'local-hub'
+  );
 
   return (
     <div className="ov-backdrop" onClick={() => window.forAll.closeOverlay()}>
@@ -202,7 +248,9 @@ const OptimizerModal: React.FC<{ state: AppState }> = ({ state }) => {
                   <span className="stat-chip">Raw: ~{localResult.rawTokens} tok</span>
                   <span className={`stat-chip ${localResult.savingsPct > 0 ? 'good' : ''}`}>
                     Optimized: ~{localResult.optimizedTokens} tok
-                    {localResult.savingsPct > 0 ? ` (-${localResult.savingsPct}%)` : ''}
+                    {localResult.savingsPct !== 0
+                      ? ` (${localResult.savingsPct > 0 ? '-' : '+'}${Math.abs(localResult.savingsPct)}%)`
+                      : ''}
                   </span>
                   <span className="stat-chip">Intent: {localResult.intent}</span>
                 </div>
@@ -269,6 +317,203 @@ const OptimizerModal: React.FC<{ state: AppState }> = ({ state }) => {
   );
 };
 
+const LocalAgentsPanel: React.FC<{ closeOnOpen?: boolean }> = ({ closeOnOpen = false }) => {
+  const [tools, setTools] = useState<LocalToolsStatus | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const refresh = () => {
+    window.forAll.getLocalToolsStatus().then(setTools).catch(() => {});
+  };
+
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  if (!tools) return null;
+
+  const copyCmd = (cmd: string) => {
+    window.forAll.copyPrompt(cmd);
+  };
+  const isWindows = /Win/i.test(navigator.userAgent);
+  const agyInstallCmd = isWindows
+    ? 'irm https://antigravity.google/cli/install.ps1 | iex'
+    : '(command -v curl >/dev/null 2>&1 && curl -fsSL https://antigravity.google/cli/install.sh || wget -qO- https://antigravity.google/cli/install.sh) | bash';
+
+  return (
+    <div className="provider-grid">
+      <div className="provider-card">
+        <div className="provider-card-top">
+          <span className="provider-avatar" style={{ background: '#4285F4' }}>A</span>
+          <span className="provider-name">Antigravity IDE</span>
+        </div>
+        <div className="provider-desc">
+          {tools.antigravityIdePath ? 'Installed on this system' : 'Not detected locally'}
+        </div>
+        <div className="ov-row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+          {tools.antigravityIdePath ? (
+            <>
+              <button
+                className="ov-btn primary"
+                style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                onClick={async () => {
+                  await window.forAll.launchAntigravityIde(false);
+                  if (closeOnOpen) window.forAll.closeOverlay();
+                }}
+              >
+                Launch
+              </button>
+              <button
+                className="ov-btn"
+                style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                onClick={async () => {
+                  const res = await window.forAll.launchAntigravityIde(true);
+                  if (res.ok && closeOnOpen) window.forAll.closeOverlay();
+                }}
+              >
+                Open Folder
+              </button>
+            </>
+          ) : (
+            <button
+              className="ov-btn"
+              style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+              onClick={() => window.forAll.openInSystemBrowser('https://antigravity.google/')}
+            >
+              Get Antigravity
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="provider-card">
+        <div className="provider-card-top">
+          <span className="provider-avatar" style={{ background: '#6E56CF' }}>H</span>
+          <span className="provider-name">Antigravity Hub</span>
+        </div>
+        <div className="provider-desc">
+          {tools.antigravityHubRunning
+            ? 'Running on localhost:4400'
+            : tools.antigravityCliPath
+              ? 'agy CLI ready (embeds web UI)'
+              : 'Requires agy CLI (--hub)'}
+        </div>
+        <div className="ov-row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+          {tools.antigravityHubRunning || tools.antigravityCliPath ? (
+            <>
+              <button
+                className="ov-btn primary"
+                disabled={busy === 'hub'}
+                style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                onClick={async () => {
+                  setBusy('hub');
+                  const res = await window.forAll.startAntigravityHub({ openTab: true });
+                  setBusy(null);
+                  refresh();
+                  if (res.ok && closeOnOpen) window.forAll.closeOverlay();
+                }}
+              >
+                {busy === 'hub' ? 'Starting...' : tools.antigravityHubRunning ? 'Open Tab' : 'Start & Open'}
+              </button>
+              {tools.hubManagedByApp && (
+                <button
+                  className="ov-btn danger"
+                  style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                  onClick={async () => {
+                    await window.forAll.stopAntigravityHub();
+                    refresh();
+                  }}
+                >
+                  Stop
+                </button>
+              )}
+              {!tools.antigravityHubRunning && tools.antigravityCliPath && (
+                <button
+                  className="ov-btn"
+                  disabled={busy === 'hub'}
+                  style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                  onClick={async () => {
+                    setBusy('hub');
+                    const res = await window.forAll.startAntigravityHub({ chooseFolder: true, openTab: true });
+                    setBusy(null);
+                    refresh();
+                    if (res.ok && closeOnOpen) window.forAll.closeOverlay();
+                  }}
+                >
+                  Folder…
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              className="ov-btn"
+              style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+              onClick={() => copyCmd(agyInstallCmd)}
+            >
+              Copy agy Install
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="provider-card">
+        <div className="provider-card-top">
+          <span className="provider-avatar" style={{ background: '#0E9F6E' }}>C</span>
+          <span className="provider-name">Codex CLI</span>
+        </div>
+        <div className="provider-desc">
+          {tools.codexCliPath ? 'codex CLI ready (terminal)' : 'Not installed (use Codex web tab or CLI)'}
+        </div>
+        <div className="ov-row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+          {tools.codexCliPath ? (
+            <>
+              <button
+                className="ov-btn primary"
+                style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                onClick={async () => {
+                  const res = await window.forAll.launchCodexCli(false);
+                  if (res.ok && closeOnOpen) window.forAll.closeOverlay();
+                }}
+              >
+                Open Terminal
+              </button>
+              <button
+                className="ov-btn"
+                style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                onClick={async () => {
+                  const res = await window.forAll.launchCodexCli(true);
+                  if (res.ok && closeOnOpen) window.forAll.closeOverlay();
+                }}
+              >
+                Folder…
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className="ov-btn"
+                style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                onClick={() => copyCmd('npm install -g @openai/codex')}
+              >
+                Copy CLI Install
+              </button>
+              <button
+                className="ov-btn primary"
+                style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                onClick={() => {
+                  window.forAll.createAiTab('codex');
+                  if (closeOnOpen) window.forAll.closeOverlay();
+                }}
+              >
+                Web Tab
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /* ── 2. New AI Tab & Workspace Launcher ── */
 const LauncherModal: React.FC<{ state: AppState }> = ({ state }) => {
   const [urlInput, setUrlInput] = useState('');
@@ -278,7 +523,10 @@ const LauncherModal: React.FC<{ state: AppState }> = ({ state }) => {
     let clean = urlInput.trim();
     if (!clean) return;
     if (!/^https?:\/\//i.test(clean)) {
-      clean = clean.includes('.')
+      if (/^[a-z][a-z0-9+.-]*:/i.test(clean) && !/^localhost:\d+/i.test(clean)) {
+        return;
+      }
+      clean = clean.includes('.') || /^localhost(:\d+)?(\/|$)/i.test(clean)
         ? `https://${clean}`
         : `https://duckduckgo.com/?q=${encodeURIComponent(clean)}`;
     }
@@ -373,13 +621,23 @@ const LauncherModal: React.FC<{ state: AppState }> = ({ state }) => {
           )}
 
           <div>
+            <div className="ov-section-label">Local Coding Agents (Antigravity &amp; Codex)</div>
+            <LocalAgentsPanel closeOnOpen />
+          </div>
+
+          <div>
             <div className="ov-section-label">AI Websites (Persistent Sessions · Zero APIs)</div>
             <div className="provider-grid">
               {DEFAULT_PROVIDERS.map((p) => (
                 <button
                   key={p.id}
                   className="provider-card"
-                  onClick={() => {
+                  onClick={async () => {
+                    if (p.authNote === 'local-hub') {
+                      const res = await window.forAll.startAntigravityHub({ openTab: true });
+                      if (res.ok) window.forAll.closeOverlay();
+                      return;
+                    }
                     window.forAll.createAiTab(p.id, {
                       accountLabel: newAcctMode ? `Account ${Date.now().toString().slice(-3)}` : undefined,
                     });
@@ -395,6 +653,10 @@ const LauncherModal: React.FC<{ state: AppState }> = ({ state }) => {
                   <div className="provider-desc">{p.tagline}</div>
                   {p.authNote === 'google-blocked' ? (
                     <span className="provider-badge warn">Use Chrome for Google Sign-In</span>
+                  ) : p.authNote === 'local-hub' ? (
+                    <span className="provider-badge">Local Hub :4400 / IDE</span>
+                  ) : p.id === 'duckai' ? (
+                    <span className="provider-badge">No login needed (free tier)</span>
                   ) : (
                     <span className="provider-badge">Use Email login (no Google SSO)</span>
                   )}
@@ -476,6 +738,10 @@ const CommandPaletteModal: React.FC<{ state: AppState }> = ({ state }) => {
       { id: 'act-lowend', label: `${state.settings.lowEndMode ? 'Disable' : 'Enable'} Low-End PC Optimization Mode`, meta: 'Performance', run: () => window.forAll.updateSettings({ lowEndMode: !state.settings.lowEndMode }) },
       { id: 'act-anim', label: `${state.settings.animations ? 'Disable' : 'Enable'} Fluid Animations`, meta: 'Performance', run: () => window.forAll.updateSettings({ animations: !state.settings.animations }) },
       { id: 'act-hib', label: 'Hibernate Background Tabs (Free RAM)', meta: `${state.memory.totalAppMb} MB`, run: () => window.forAll.hibernateHiddenInstances() },
+      { id: 'act-ide', label: 'Launch Antigravity IDE', meta: 'Local Tool', run: () => window.forAll.launchAntigravityIde(false) },
+      { id: 'act-ide-dir', label: 'Open Folder in Antigravity IDE…', meta: 'Local Tool', run: () => window.forAll.launchAntigravityIde(true) },
+      { id: 'act-agy-hub', label: 'Start / Open Antigravity Hub (localhost:4400)', meta: 'Local Hub', run: () => window.forAll.startAntigravityHub({ openTab: true }) },
+      { id: 'act-codex-cli', label: 'Open Codex CLI in Terminal', meta: 'Local Tool', run: () => window.forAll.launchCodexCli(false) },
       { id: 'act-settings', label: 'Open Settings, Themes & Hotkeys', meta: 'Preferences', run: () => window.forAll.openOverlay({ mode: 'settings' }) }
     );
 
@@ -493,7 +759,13 @@ const CommandPaletteModal: React.FC<{ state: AppState }> = ({ state }) => {
         id: `new-${p.id}`,
         label: `New Tab: ${p.name}`,
         meta: p.company,
-        run: () => window.forAll.createAiTab(p.id),
+        run: () => {
+          if (p.authNote === 'local-hub') {
+            window.forAll.startAntigravityHub({ openTab: true });
+          } else {
+            window.forAll.createAiTab(p.id);
+          }
+        },
       });
     }
 
@@ -746,7 +1018,11 @@ const SlotPickerModal: React.FC<{ state: AppState; workspaceId: string; slotInde
                 <button
                   key={p.id}
                   className="provider-card"
-                  onClick={() => {
+                  onClick={async () => {
+                    if (p.authNote === 'local-hub') {
+                      const res = await window.forAll.startAntigravityHub({ openTab: false });
+                      if (!res.ok) return;
+                    }
                     window.forAll.createAiTab(p.id, {
                       assignWorkspaceSlot: { workspaceId: ws.id, slotIndex },
                     });
@@ -781,6 +1057,7 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
   const [presetName, setPresetName] = useState('');
   const [renamingPresetId, setRenamingPresetId] = useState<string | null>(null);
   const [renamingPresetVal, setRenamingPresetVal] = useState('');
+  const skipPresetBlurRef = useRef(false);
 
   useEffect(() => {
     window.forAll.setHotkeyRecording(recordingId !== null);
@@ -802,6 +1079,10 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
       if (!combo) return;
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !/^F\d+$/i.test(e.key)) {
         setHotkeyNotice('Include Ctrl, Alt, or use a Function key (F1–F12).');
+        return;
+      }
+      if (/^Ctrl\+(Tab|[1-9])$/i.test(combo)) {
+        setHotkeyNotice(`${combo} is reserved for switching tabs.`);
         return;
       }
       const conflict = HOTKEY_ACTIONS.find(
@@ -1043,18 +1324,24 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                     <div>
                       <div className="setting-title">Keep Running in System Tray on Close</div>
                       <div className="setting-desc">
-                        Tucks For All into the tray so your global snip hotkey works anytime (frees hidden overlay renderers)
+                        {state.traySupported
+                          ? 'Tucks For All into the tray so your global snip hotkey works anytime (frees hidden overlay renderers)'
+                          : 'Unavailable on ChromeOS Flex Crostini (Linux apps have no system tray here — closing quits safely so the window never disappears).'}
                       </div>
                     </div>
-                    <Toggle
-                      label="Keep Running in Tray"
-                      on={state.settings.minimizeToTray}
-                      onToggle={() =>
-                        window.forAll.updateSettings({
-                          minimizeToTray: !state.settings.minimizeToTray,
-                        })
-                      }
-                    />
+                    {state.traySupported ? (
+                      <Toggle
+                        label="Keep Running in Tray"
+                        on={state.settings.minimizeToTray}
+                        onToggle={() =>
+                          window.forAll.updateSettings({
+                            minimizeToTray: !state.settings.minimizeToTray,
+                          })
+                        }
+                      />
+                    ) : (
+                      <span className="stat-chip">No Tray</span>
+                    )}
                   </div>
 
                   <div className="setting-row">
@@ -1066,7 +1353,12 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                       label="Fluid Animations"
                       on={state.settings.animations && !state.settings.lowEndMode}
                       onToggle={() =>
-                        window.forAll.updateSettings({ animations: !state.settings.animations })
+                        window.forAll.updateSettings({
+                          animations: !state.settings.animations,
+                          ...(state.settings.lowEndMode && !state.settings.animations
+                            ? { lowEndMode: false }
+                            : {}),
+                        })
                       }
                     />
                   </div>
@@ -1225,7 +1517,7 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                       window.forAll.updateSettings({ optimizerProviderId: e.target.value })
                     }
                   >
-                    {DEFAULT_PROVIDERS.map((p) => (
+                    {DEFAULT_PROVIDERS.filter((p) => p.authNote !== 'local-hub').map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}{p.id === 'gemini' ? ' (Chrome fallback)' : ''}
                       </option>
@@ -1352,6 +1644,10 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                                   value={renamingPresetVal}
                                   onChange={(e) => setRenamingPresetVal(e.target.value)}
                                   onBlur={() => {
+                                    if (skipPresetBlurRef.current) {
+                                      skipPresetBlurRef.current = false;
+                                      return;
+                                    }
                                     if (renamingPresetVal.trim()) {
                                       window.forAll.renameWorkspacePreset(preset.id, renamingPresetVal.trim());
                                     }
@@ -1359,11 +1655,13 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                                   }}
                                   onKeyDown={(e) => {
                                     if (e.key === 'Enter') {
+                                      skipPresetBlurRef.current = true;
                                       if (renamingPresetVal.trim()) {
                                         window.forAll.renameWorkspacePreset(preset.id, renamingPresetVal.trim());
                                       }
                                       setRenamingPresetId(null);
                                     } else if (e.key === 'Escape') {
+                                      skipPresetBlurRef.current = true;
                                       setRenamingPresetId(null);
                                     }
                                   }}
@@ -1452,6 +1750,11 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                       ))}
                     </div>
                   )}
+                </div>
+
+                <div>
+                  <div className="ov-section-label">Local Coding Agents (Antigravity &amp; Codex)</div>
+                  <LocalAgentsPanel />
                 </div>
 
                 <div>
@@ -1623,7 +1926,11 @@ const HistoryModal: React.FC<{ state: AppState }> = ({ state }) => {
 /* ── 8. Cross-AI Scratchpad / Answer Collector ── */
 const ScratchpadModal: React.FC<{ state: AppState }> = ({ state }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [synthAi, setSynthAi] = useState(state.settings.optimizerProviderId || 'claude');
+  const [synthAi, setSynthAi] = useState(
+    state.settings.optimizerProviderId && state.settings.optimizerProviderId !== 'gemini'
+      ? state.settings.optimizerProviderId
+      : 'claude'
+  );
   const [notes, setNotes] = useState(state.scratchpadNotes || '');
   const [manualTitle, setManualTitle] = useState('');
   const [manualBody, setManualBody] = useState('');
@@ -1665,7 +1972,7 @@ const ScratchpadModal: React.FC<{ state: AppState }> = ({ state }) => {
                 value={synthAi}
                 onChange={(e) => setSynthAi(e.target.value)}
               >
-                {DEFAULT_PROVIDERS.filter((p) => p.id !== 'gemini').map((p) => (
+                {DEFAULT_PROVIDERS.filter((p) => p.id !== 'gemini' && p.authNote !== 'local-hub').map((p) => (
                   <option key={p.id} value={p.id}>
                     Synthesize in {p.name}
                   </option>
@@ -1780,6 +2087,19 @@ const SnipOverlay: React.FC<{ dataUrl: string }> = ({ dataUrl }) => {
   const [start, setStart] = useState<{ x: number; y: number } | null>(null);
   const [curr, setCurr] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState(false);
+
+  useEffect(() => {
+    const onUp = () => setDragging(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') window.forAll.closeOverlay();
+    };
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
 
   const rect: Rect | null = useMemo(() => {
     if (!start || !curr) return null;

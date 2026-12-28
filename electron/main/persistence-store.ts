@@ -5,6 +5,7 @@ import { DEFAULT_HOTKEYS } from '../../shared/hotkeys';
 import { cloneDefaultRatios } from '../../shared/layout';
 import { DEFAULT_PRESETS } from '../../shared/providers';
 import { THEMES } from '../../shared/themes';
+import { isCrostiniLinux } from './linux-env';
 import {
   AiInstance,
   AppSettings,
@@ -70,6 +71,7 @@ export function createSeedData(): PersistedData {
     canGoForward: false,
     lastActiveAt: now,
   };
+  const crostini = isCrostiniLinux();
   const claude: AiInstance = {
     id: 'inst-claude-1',
     providerId: 'claude',
@@ -79,7 +81,7 @@ export function createSeedData(): PersistedData {
     lastTitle: 'Claude',
     accent: '#D97757',
     zoomFactor: 1,
-    hibernated: false,
+    hibernated: crostini, // On low-RAM Crostini containers, start with 1 active AI view to avoid boot lag
     isLoading: false,
     audioPlaying: false,
     muted: false,
@@ -104,14 +106,32 @@ export function createSeedData(): PersistedData {
     canGoForward: false,
     lastActiveAt: now - 2000,
   };
+  const duckai: AiInstance = {
+    id: 'inst-duckai-1',
+    providerId: 'duckai',
+    name: 'Duck.ai',
+    partition: 'persist:provider-duckai',
+    url: 'https://duck.ai/',
+    lastTitle: 'Duck.ai',
+    accent: '#DE5833',
+    zoomFactor: 1,
+    hibernated: true, // lazy until clicked to keep startup RAM low
+    isLoading: false,
+    audioPlaying: false,
+    muted: false,
+    canGoBack: false,
+    canGoForward: false,
+    lastActiveAt: now - 3000,
+  };
 
   return {
-    version: 1,
-    instances: [chatgpt, claude, perplexity],
+    version: 3,
+    instances: [chatgpt, claude, perplexity, duckai],
     topTabs: [
       { id: 'tab-chatgpt-1', kind: 'single', instanceId: chatgpt.id },
       { id: 'tab-claude-1', kind: 'single', instanceId: claude.id },
       { id: 'tab-perplexity-1', kind: 'single', instanceId: perplexity.id },
+      { id: 'tab-duckai-1', kind: 'single', instanceId: duckai.id },
       {
         id: 'ws-starter',
         kind: 'workspace',
@@ -129,7 +149,10 @@ export function createSeedData(): PersistedData {
     snipHistory: [],
     scratchpadCards: [],
     scratchpadNotes: '',
-    settings: { ...DEFAULT_SETTINGS },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      ...(crostini ? { hibernateAfterMinutes: 10 } : {}),
+    },
   };
 }
 
@@ -188,16 +211,44 @@ export class PersistenceStore {
       } else if (!THEMES.some((t) => t.id === migratedTheme)) {
         migratedTheme = 'yotsuba';
       }
+      const instanceIds = new Set(cleanInstances.map((i) => i.id));
+      const cleanTopTabs: TopTab[] = parsed.topTabs.filter((t) =>
+        t && t.kind === 'single'
+          ? instanceIds.has(t.instanceId)
+          : t && t.kind === 'workspace' && Array.isArray(t.slotInstanceIds)
+      );
+      const cleanCustomSites: CustomSite[] = Array.isArray(parsed.customSites)
+        ? parsed.customSites.filter((s) => {
+            try {
+              const p = new URL(String(s?.url || ''));
+              return p.protocol === 'https:' || p.protocol === 'http:';
+            } catch {
+              return false;
+            }
+          })
+        : [];
+      const cleanSnips: SnipHistoryItem[] = Array.isArray(parsed.snipHistory)
+        ? parsed.snipHistory
+            .filter((s) => Boolean(s?.filePath && fs.existsSync(s.filePath)))
+            .slice(0, 10)
+        : [];
+      const activeId =
+        parsed.activeTopTabId && cleanTopTabs.some((t) => t.id === parsed.activeTopTabId)
+          ? parsed.activeTopTabId
+          : cleanTopTabs[0]?.id ?? null;
+
       return {
         version: 3,
         instances: cleanInstances,
-        topTabs: parsed.topTabs,
-        activeTopTabId: parsed.activeTopTabId ?? parsed.topTabs[0]?.id ?? null,
+        topTabs: cleanTopTabs,
+        activeTopTabId: activeId,
         presets: Array.isArray(parsed.presets) ? parsed.presets : structuredClone(DEFAULT_PRESETS),
-        customSites: Array.isArray(parsed.customSites) ? parsed.customSites : [],
+        customSites: cleanCustomSites,
         customPrompts: Array.isArray(parsed.customPrompts) ? parsed.customPrompts : [],
-        recentPrompts: Array.isArray(parsed.recentPrompts) ? parsed.recentPrompts.slice(0, 15) : [],
-        snipHistory: Array.isArray(parsed.snipHistory) ? parsed.snipHistory.slice(0, 10) : [],
+        recentPrompts: Array.isArray(parsed.recentPrompts)
+          ? parsed.recentPrompts.slice(0, 15).map((p) => String(p).slice(0, 2000))
+          : [],
+        snipHistory: cleanSnips,
         scratchpadCards: Array.isArray(parsed.scratchpadCards) ? parsed.scratchpadCards.slice(0, 40) : [],
         scratchpadNotes: typeof parsed.scratchpadNotes === 'string' ? parsed.scratchpadNotes : '',
         settings: {

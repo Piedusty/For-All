@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import { MemorySnapshot } from '../../shared/types';
+import { readLinuxPrivateMemKb } from './linux-env';
 
 export class MemoryGuard {
   private timer: NodeJS.Timeout | null = null;
@@ -14,10 +15,17 @@ export class MemoryGuard {
     let privateKb = 0;
     for (const m of metrics) {
       const kb = m.memory?.workingSetSize ?? 0;
-      const pkb = m.memory?.privateBytes ?? kb;
+      // On Linux, privateBytes is often 0 or undefined; read proportional memory (PSS) from /proc/<pid>/smaps_rollup.
+      const rawPriv = m.memory?.privateBytes ?? 0;
+      const pkb =
+        rawPriv > 0
+          ? rawPriv
+          : process.platform === 'linux'
+            ? readLinuxPrivateMemKb(m.pid) || kb
+            : kb;
       totalKb += kb;
       privateKb += pkb;
-      pidToMb.set(m.pid, Math.round(kb / 1024));
+      pidToMb.set(m.pid, Math.round(pkb / 1024));
     }
     const byInstanceId: Record<string, number> = {};
     for (const { instanceId, pid } of getInstancePids()) {

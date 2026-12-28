@@ -2,6 +2,7 @@
   "name": "for-all-electron",
   "version": "2.0.0",
   "author": "For All",
+  "desktopName": "for-all.desktop",
   "description": "For All — Multi-AI Desktop Workspace (Electron BaseWindow + WebContentsView, zero APIs)",
   "main": "out/electron/electron/main/index.js",
   "private": true,
@@ -75,6 +76,7 @@
     },
     "linux": {
       "executableName": "for-all",
+      "syncDesktopName": true,
       "icon": "assets/icons/icon-256.png",
       "category": "Utility",
       "maintainer": "For All <noreply@example.com>",
@@ -96,7 +98,7 @@
         "entry": {
           "Name": "For All",
           "Comment": "Zero-API Multi-AI Desktop Workspace",
-          "StartupWMClass": "For All",
+          "StartupWMClass": "for-all",
           "Terminal": "false"
         }
       }
@@ -106,6 +108,18 @@
       "depends": [
         "libgtk-3-0",
         "libnss3",
+        "libnspr4",
+        "libatk1.0-0",
+        "libatk-bridge2.0-0",
+        "libcups2",
+        "libdrm2",
+        "libxkbcommon0",
+        "libxcomposite1",
+        "libxdamage1",
+        "libxfixes3",
+        "libxrandr2",
+        "libpango-1.0-0",
+        "libcairo2",
         "libasound2 | libasound2t64",
         "libgbm1",
         "libxss1",

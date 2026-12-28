@@ -74,6 +74,8 @@ const bridge: ForAllBridge = {
   // Dividers
   startDividerDrag: (dividerId: DividerId, cursor: string) =>
     ipcRenderer.send('layout:dragStart', dividerId, cursor),
+  moveDividerDrag: (localX: number, localY: number) =>
+    ipcRenderer.send('layout:dragMove', localX, localY),
   finishDividerDrag: () => ipcRenderer.send('layout:dragEnd'),
   resetDivider: (workspaceId: string, dividerId: DividerId) =>
     ipcRenderer.invoke('layout:resetDivider', workspaceId, dividerId),
@@ -125,6 +127,15 @@ const bridge: ForAllBridge = {
   clearPartitionData: (instanceId: string) =>
     ipcRenderer.invoke('instance:clearPartition', instanceId),
   relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
+  // Local coding agents (Antigravity IDE, agy --hub, Codex CLI)
+  getLocalToolsStatus: () => ipcRenderer.invoke('tools:status'),
+  launchAntigravityIde: (chooseFolder?: boolean) =>
+    ipcRenderer.invoke('tools:launchAntigravityIde', chooseFolder),
+  startAntigravityHub: (opts?: { chooseFolder?: boolean; openTab?: boolean }) =>
+    ipcRenderer.invoke('tools:startAntigravityHub', opts),
+  stopAntigravityHub: () => ipcRenderer.invoke('tools:stopAntigravityHub'),
+  launchCodexCli: (chooseFolder?: boolean) =>
+    ipcRenderer.invoke('tools:launchCodexCli', chooseFolder),
   // Size & live ratios sync
   getContentSize: () => ipcRenderer.invoke('window:getContentSize'),
   onContentResized: (cb: (size: { width: number; height: number }) => void) => {
@@ -140,6 +151,11 @@ const bridge: ForAllBridge = {
     ) => cb(payload);
     ipcRenderer.on('layout:liveRatios', listener);
     return () => ipcRenderer.removeListener('layout:liveRatios', listener);
+  },
+  onMemoryUpdated: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, snap: Parameters<typeof cb>[0]) => cb(snap);
+    ipcRenderer.on('memory:updated', listener);
+    return () => ipcRenderer.removeListener('memory:updated', listener);
   },
 };
 

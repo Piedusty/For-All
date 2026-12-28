@@ -28,12 +28,41 @@ export const SnipWindowApp: React.FC = () => {
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
+  const committingRef = useRef(false);
+  const draftRef = useRef<Annotation | null>(null);
+  draftRef.current = draft;
+  const [viewport, setViewport] = useState({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  });
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    const onUp = () => {
+      setCropping(false);
+      const finished = draftRef.current;
+      if (finished) {
+        draftRef.current = null;
+        setDraft(null);
+        setAnnotations((list) => [...list, finished]);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
 
   useEffect(() => {
     window.forAll.getSnipFrame().then((f) => {
       if (f) setFrame(f);
     });
     return window.forAll.onSnipFrame((f) => {
+      committingRef.current = false;
       setFrame(f);
       setCropStart(null);
       setCropCurr(null);
@@ -45,26 +74,28 @@ export const SnipWindowApp: React.FC = () => {
   }, []);
 
   const rect = useMemo(
-    () => (cropStart && cropCurr ? computeRect(cropStart, cropCurr) : null),
-    [cropStart, cropCurr]
+    () => (cropStart && cropCurr ? computeRect(cropStart, cropCurr, viewport.width, viewport.height) : null),
+    [cropStart, cropCurr, viewport]
   );
 
-  // Redraw annotation preview layer
+  // Redraw annotation preview layer with crisp HiDPI scaling
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = Math.round(viewport.width * dpr);
+    canvas.height = Math.round(viewport.height * dpr);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, viewport.width, viewport.height);
 
     const all = draft ? [...annotations, draft] : annotations;
     const img = imgRef.current;
     for (const a of all) {
-      drawAnnotation(ctx, a, img);
+      drawAnnotation(ctx, a, img, false, viewport.width, viewport.height);
     }
-  }, [annotations, draft, frame]);
+  }, [annotations, draft, frame, viewport]);
 
   useEffect(() => {
     if (textPos) setTimeout(() => textInputRef.current?.focus(), 20);
@@ -78,21 +109,33 @@ export const SnipWindowApp: React.FC = () => {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         setAnnotations((prev) => prev.slice(0, -1));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && rect) {
+        e.preventDefault();
+        exportAndCommit('copy');
       } else if (e.key === 'Enter' && rect) {
         exportAndCommit('paste');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [rect, annotations, textPos, frame]);
+  }, [rect, annotations, textPos, frame, textVal, color, viewport]);
 
   const exportAndCommit = async (action: 'copy' | 'paste' | 'save') => {
-    if (!rect) return;
+    if (!rect || committingRef.current) return;
+    committingRef.current = true;
+    const finalAnnotations: Annotation[] =
+      textPos && textVal.trim()
+        ? [...annotations, { kind: 'text', color, x: textPos.x, y: textPos.y, text: textVal.trim() }]
+        : annotations;
+    if (textPos) {
+      setTextPos(null);
+      setTextVal('');
+    }
     let annotatedDataUrl: string | undefined;
-    if (annotations.length > 0 && imgRef.current && imgRef.current.complete) {
+    if (finalAnnotations.length > 0 && imgRef.current && imgRef.current.complete) {
       const img = imgRef.current;
-      const scaleX = img.naturalWidth / Math.max(1, window.innerWidth);
-      const scaleY = img.naturalHeight / Math.max(1, window.innerHeight);
+      const scaleX = img.naturalWidth / Math.max(1, viewport.width);
+      const scaleY = img.naturalHeight / Math.max(1, viewport.height);
 
       const full = document.createElement('canvas');
       full.width = img.naturalWidth;
@@ -102,7 +145,9 @@ export const SnipWindowApp: React.FC = () => {
         fctx.drawImage(img, 0, 0);
         fctx.save();
         fctx.scale(scaleX, scaleY);
-        for (const a of annotations) drawAnnotation(fctx, a, img, true);
+        for (const a of finalAnnotations) {
+          drawAnnotation(fctx, a, img, true, viewport.width, viewport.height);
+        }
         fctx.restore();
 
         const out = document.createElement('canvas');
@@ -125,7 +170,11 @@ export const SnipWindowApp: React.FC = () => {
         }
       }
     }
-    await window.forAll.commitSnip(rect, action, annotatedDataUrl);
+    try {
+      await window.forAll.commitSnip(rect, action, annotatedDataUrl);
+    } finally {
+      committingRef.current = false;
+    }
   };
 
   const commitText = () => {
@@ -141,20 +190,24 @@ export const SnipWindowApp: React.FC = () => {
 
   const toolbarPos = useMemo(() => {
     if (!rect) return { left: 16, top: 16 };
-    const estW = 470;
+    const estW = 530;
     const estH = 82;
-    const left = Math.max(12, Math.min(window.innerWidth - estW, rect.x + rect.width - estW + 10));
+    const left = Math.max(12, Math.min(viewport.width - estW, rect.x + rect.width - estW + 10));
     const top =
-      rect.y + rect.height + estH + 14 > window.innerHeight
+      rect.y + rect.height + estH + 14 > viewport.height
         ? Math.max(12, rect.y - estH - 10)
         : rect.y + rect.height + 10;
     return { left, top };
-  }, [rect]);
+  }, [rect, viewport]);
 
   return (
     <div
       className="snip-canvas"
       style={{ cursor: tool === 'text' ? 'text' : 'crosshair' }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        window.forAll.cancelSnip();
+      }}
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).closest('.snip-toolbar-stack') || (e.target as HTMLElement).closest('.snip-text-input')) {
           return;
@@ -196,14 +249,7 @@ export const SnipWindowApp: React.FC = () => {
         }
       }}
       onMouseUp={() => {
-        if (cropping) {
-          setCropping(false);
-          return;
-        }
-        if (draft) {
-          setAnnotations((prev) => [...prev, draft]);
-          setDraft(null);
-        }
+        // Window-level mouseup listener handles both inside and outside releases cleanly.
       }}
     >
       {frame?.dataUrl && <img ref={imgRef} className="snip-img" src={frame.dataUrl} alt="" />}
@@ -229,7 +275,11 @@ export const SnipWindowApp: React.FC = () => {
         <input
           ref={textInputRef}
           className="snip-text-input"
-          style={{ left: textPos.x, top: textPos.y - 14, color }}
+          style={{
+            left: Math.max(8, Math.min(viewport.width - 170, textPos.x)),
+            top: Math.max(8, Math.min(viewport.height - 42, textPos.y - 14)),
+            color,
+          }}
           placeholder="Label + Enter"
           value={textVal}
           onChange={(e) => setTextVal(e.target.value)}
@@ -248,19 +298,24 @@ export const SnipWindowApp: React.FC = () => {
           <div className="snip-bar">
             {(
               [
-                ['crop', 'Crop'],
-                ['arrow', '↗ Arrow'],
-                ['box', '□ Box'],
-                ['pen', '✎ Pen'],
-                ['blur', '▦ Blur'],
-                ['text', 'T Text'],
-              ] as Array<[ToolId, string]>
-            ).map(([id, label]) => (
+                ['crop', 'Crop', <svg key="i" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M4 1v11h11M1 4h11v11"/></svg>],
+                ['arrow', 'Arrow', <svg key="i" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 13L13 3M7 3h6v6"/></svg>],
+                ['box', 'Box', <svg key="i" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="2.5" y="2.5" width="11" height="11" rx="1"/></svg>],
+                ['pen', 'Pen', <svg key="i" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 13l2.2-.5L13 4.7 11.3 3 3.5 10.8 3 13z"/></svg>],
+                ['blur', 'Blur', <svg key="i" width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="3.5" height="3.5"/><rect x="6.5" y="2" width="3.5" height="3.5" opacity=".5"/><rect x="11" y="2" width="3" height="3.5"/><rect x="2" y="6.5" width="3.5" height="3.5" opacity=".5"/><rect x="6.5" y="6.5" width="3.5" height="3.5"/><rect x="11" y="6.5" width="3" height="3.5" opacity=".5"/><rect x="2" y="11" width="3.5" height="3"/><rect x="6.5" y="11" width="3.5" height="3" opacity=".5"/><rect x="11" y="11" width="3" height="3"/></svg>],
+                ['text', 'Text', <svg key="i" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M3 3.5h10M8 3.5V13"/></svg>],
+              ] as Array<[ToolId, string, React.ReactNode]>
+            ).map(([id, label, icon]) => (
               <button
                 key={id}
                 className={`snip-tool ${tool === id ? 'active' : ''}`}
-                onClick={() => setTool(id)}
+                style={{ gap: 4 }}
+                onClick={() => {
+                  if (textPos) commitText();
+                  setTool(id);
+                }}
               >
+                {icon}
                 {label}
               </button>
             ))}
@@ -307,15 +362,23 @@ function drawAnnotation(
   ctx: CanvasRenderingContext2D,
   a: Annotation,
   img: HTMLImageElement | null,
-  alreadyOnScaledCanvas = false
+  alreadyOnScaledCanvas = false,
+  viewW = window.innerWidth,
+  viewH = window.innerHeight
 ): void {
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
   if (a.kind === 'arrow') {
+    const dx = a.x2 - a.x1;
+    const dy = a.y2 - a.y1;
+    if (dx * dx + dy * dy < 16) {
+      ctx.restore();
+      return;
+    }
     const headLen = 14;
-    const angle = Math.atan2(a.y2 - a.y1, a.x2 - a.x1);
+    const angle = Math.atan2(dy, dx);
     ctx.strokeStyle = a.color;
     ctx.fillStyle = a.color;
     ctx.lineWidth = 3.2;
@@ -359,8 +422,8 @@ function drawAnnotation(
     const rh = Math.abs(a.y2 - a.y1);
     if (rw > 4 && rh > 4 && img && img.complete) {
       const px = 10;
-      const sx = img.naturalWidth / Math.max(1, window.innerWidth);
-      const sy = img.naturalHeight / Math.max(1, window.innerHeight);
+      const sx = img.naturalWidth / Math.max(1, viewW);
+      const sy = img.naturalHeight / Math.max(1, viewH);
       const tmp = document.createElement('canvas');
       tmp.width = Math.max(2, Math.round(rw / px));
       tmp.height = Math.max(2, Math.round(rh / px));
@@ -399,11 +462,20 @@ function drawAnnotation(
   ctx.restore();
 }
 
-function computeRect(a: { x: number; y: number }, b: { x: number; y: number }): Rect | null {
-  const x = Math.min(a.x, b.x);
-  const y = Math.min(a.y, b.y);
-  const width = Math.abs(b.x - a.x);
-  const height = Math.abs(b.y - a.y);
+function computeRect(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  maxW: number,
+  maxH: number
+): Rect | null {
+  const ax = Math.max(0, Math.min(maxW, a.x));
+  const ay = Math.max(0, Math.min(maxH, a.y));
+  const bx = Math.max(0, Math.min(maxW, b.x));
+  const by = Math.max(0, Math.min(maxH, b.y));
+  const x = Math.min(ax, bx);
+  const y = Math.min(ay, by);
+  const width = Math.abs(bx - ax);
+  const height = Math.abs(by - ay);
   if (width < 4 || height < 4) return null;
   return { x, y, width, height };
 }

@@ -15,6 +15,7 @@ export function useThemeVars(
     for (const [key, value] of Object.entries(vars)) {
       root.style.setProperty(key, value);
     }
+    root.style.colorScheme = mode;
     root.setAttribute('data-theme', themeId || 'yotsuba');
     root.setAttribute('data-appearance', mode);
     root.setAttribute('data-anim', animations && !lowEndMode ? 'on' : 'off');

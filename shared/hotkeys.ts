@@ -109,7 +109,8 @@ export function electronInputToCombo(input: {
 export function comboToElectronAccelerator(combo: string): string {
   return combo
     .replace(/\bCtrl\b/gi, 'CommandOrControl')
-    .replace(/\bEsc\b/gi, 'Escape');
+    .replace(/\bEsc\b/gi, 'Escape')
+    .replace(/\+\+$/, '+Plus');
 }
 
 export function matchHotkey(combo: string, hotkeys: HotkeyMap): HotkeyActionId | null {

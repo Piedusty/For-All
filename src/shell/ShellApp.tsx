@@ -47,19 +47,47 @@ export const ShellApp: React.FC = () => {
   const [editingWsId, setEditingWsId] = useState<string | null>(null);
   const [editingWsName, setEditingWsName] = useState('');
   const [brokenFavicons, setBrokenFavicons] = useState<Record<string, boolean>>({});
+  const [optimizingMem, setOptimizingMem] = useState(false);
+  const [memFlashText, setMemFlashText] = useState<string | null>(null);
+  const memFlashTimerRef = useRef<number | null>(null);
   const findRef = useRef<HTMLInputElement>(null);
+  const skipRenameBlurRef = useRef(false);
 
   useEffect(() => {
-    window.forAll.getState().then(setState);
-    window.forAll.getContentSize().then(setSize);
+    let gotLiveState = false;
+    let gotLiveSize = false;
+    window.forAll.getState().then((s) => {
+      if (!gotLiveState) setState(s);
+    });
+    window.forAll.getContentSize().then((sz) => {
+      if (!gotLiveSize) setSize(sz);
+    });
     const unState = window.forAll.onStateChanged((next) => {
+      gotLiveState = true;
       setState(next);
       setLiveRatios(null);
     });
-    const unSize = window.forAll.onContentResized(setSize);
+    const unMem = window.forAll.onMemoryUpdated((mem) => {
+      setState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          memory: mem,
+          instances: prev.instances.map((i) => ({
+            ...i,
+            memoryMb: mem.byInstanceId[i.id],
+          })),
+        };
+      });
+    });
+    const unSize = window.forAll.onContentResized((sz) => {
+      gotLiveSize = true;
+      setSize(sz);
+    });
     const unRatios = window.forAll.onLiveRatios(setLiveRatios);
     return () => {
       unState();
+      unMem();
       unSize();
       unRatios();
     };
@@ -132,6 +160,31 @@ export const ShellApp: React.FC = () => {
     [size, state?.findBarOpen]
   );
 
+  useEffect(() => {
+    return () => {
+      if (memFlashTimerRef.current) window.clearTimeout(memFlashTimerRef.current);
+    };
+  }, []);
+
+  const handleOptimizeMemory = async () => {
+    if (optimizingMem) return;
+    setOptimizingMem(true);
+    setMemFlashText(null);
+    try {
+      const res = await window.forAll.optimizeMemoryNow();
+      setMemFlashText(
+        res.freedMb > 0 ? `−${res.freedMb} MB` : 'Cleaned'
+      );
+      if (memFlashTimerRef.current) window.clearTimeout(memFlashTimerRef.current);
+      memFlashTimerRef.current = window.setTimeout(() => {
+        setMemFlashText(null);
+        memFlashTimerRef.current = null;
+      }, 2400);
+    } finally {
+      setOptimizingMem(false);
+    }
+  };
+
   if (!state) return null;
 
   const isWs = activeTab?.kind === 'workspace';
@@ -154,8 +207,9 @@ export const ShellApp: React.FC = () => {
     <div className="shell-root">
       {/* ── Top Browser-Style Tab Strip (warm espresso silhouette) ── */}
       <div
-        className="tab-strip"
+        className={`tab-strip ${state.useSystemFrame ? 'system-frame' : ''}`}
         onDoubleClick={(e) => {
+          if (state.useSystemFrame) return;
           if ((e.target as HTMLElement).classList.contains('tab-strip') || (e.target as HTMLElement).classList.contains('tabs-scroll')) {
             window.forAll.toggleMaximizeWindow();
           }
@@ -319,6 +373,10 @@ export const ShellApp: React.FC = () => {
                       onClick={(e) => e.stopPropagation()}
                       onChange={(e) => setEditingWsName(e.target.value)}
                       onBlur={() => {
+                        if (skipRenameBlurRef.current) {
+                          skipRenameBlurRef.current = false;
+                          return;
+                        }
                         if (editingWsName.trim()) {
                           window.forAll.renameWorkspace(tab.id, editingWsName.trim());
                         }
@@ -326,11 +384,13 @@ export const ShellApp: React.FC = () => {
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
+                          skipRenameBlurRef.current = true;
                           if (editingWsName.trim()) {
                             window.forAll.renameWorkspace(tab.id, editingWsName.trim());
                           }
                           setEditingWsId(null);
                         } else if (e.key === 'Escape') {
+                          skipRenameBlurRef.current = true;
                           setEditingWsId(null);
                         }
                       }}
@@ -378,42 +438,46 @@ export const ShellApp: React.FC = () => {
           </button>
         </div>
 
-        <div className="drag-spacer" />
+        {!state.useSystemFrame && (
+          <>
+            <div className="drag-spacer" />
 
-        <div className="win-controls">
-          <button
-            className="win-btn"
-            title="Minimize"
-            onClick={() => window.forAll.minimizeWindow()}
-          >
-            <svg width="11" height="11" viewBox="0 0 12 12">
-              <rect x="1" y="5.5" width="10" height="1.2" fill="currentColor" />
-            </svg>
-          </button>
-          <button
-            className="win-btn"
-            title={state.isMaximized ? 'Restore' : 'Maximize'}
-            onClick={() => window.forAll.toggleMaximizeWindow()}
-          >
-            {state.isMaximized ? (
-              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
-                <rect x="3" y="1.5" width="7.5" height="7.5" />
-                <path d="M1.5 4v6.5H8" />
-              </svg>
-            ) : (
-              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
-                <rect x="1.5" y="1.5" width="9" height="9" />
-              </svg>
-            )}
-          </button>
-          <button
-            className="win-btn close"
-            title="Close For All"
-            onClick={() => window.forAll.closeWindow()}
-          >
-            <IconClose size={12} />
-          </button>
-        </div>
+            <div className="win-controls">
+              <button
+                className="win-btn"
+                title="Minimize"
+                onClick={() => window.forAll.minimizeWindow()}
+              >
+                <svg width="11" height="11" viewBox="0 0 12 12">
+                  <rect x="1" y="5.5" width="10" height="1.2" fill="currentColor" />
+                </svg>
+              </button>
+              <button
+                className="win-btn"
+                title={state.isMaximized ? 'Restore' : 'Maximize'}
+                onClick={() => window.forAll.toggleMaximizeWindow()}
+              >
+                {state.isMaximized ? (
+                  <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                    <rect x="3" y="1.5" width="7.5" height="7.5" />
+                    <path d="M1.5 4v6.5H8" />
+                  </svg>
+                ) : (
+                  <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                    <rect x="1.5" y="1.5" width="9" height="9" />
+                  </svg>
+                )}
+              </button>
+              <button
+                className="win-btn close"
+                title="Close For All"
+                onClick={() => window.forAll.closeWindow()}
+              >
+                <IconClose size={12} />
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* ── Compact Toolbar ── */}
@@ -474,6 +538,12 @@ export const ShellApp: React.FC = () => {
             onFocus={() => setUrlFocused(true)}
             onBlur={() => setUrlFocused(false)}
             onChange={(e) => setUrlDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                if (focusedInst) setUrlDraft(focusedInst.url);
+                (e.currentTarget as HTMLElement).blur();
+              }
+            }}
           />
           {focusedInst && (focusedInst.providerId === 'gemini' || focusedInst.googleLoginBlocked) && (
             <button
@@ -589,11 +659,18 @@ export const ShellApp: React.FC = () => {
           </button>
           {state.settings.showMemoryPill && state.memory.totalAppMb > 0 && (
             <button
-              className={`mem-pill ${(state.memory.privateTotalMb || state.memory.totalAppMb) > 1500 ? 'warn' : ''}`}
-              title={`Private RAM: ${state.memory.privateTotalMb || state.memory.totalAppMb} MB · Working set (incl. shared DLLs): ${state.memory.totalAppMb} MB — click to optimize RAM & clear caches`}
-              onClick={() => window.forAll.optimizeMemoryNow()}
+              type="button"
+              className={`mem-pill ${(state.memory.privateTotalMb || state.memory.totalAppMb) > 1500 ? 'warn' : ''} ${optimizingMem ? 'optimizing' : ''} ${memFlashText ? 'cleaned' : ''}`}
+              disabled={optimizingMem}
+              aria-busy={optimizingMem}
+              title={`RAM: ${state.memory.privateTotalMb || state.memory.totalAppMb} MB (working set: ${state.memory.totalAppMb} MB) — click to optimize RAM, sleep hidden tabs & purge caches`}
+              onClick={handleOptimizeMemory}
             >
-              {state.memory.privateTotalMb || state.memory.totalAppMb} MB
+              {optimizingMem
+                ? 'Optimizing…'
+                : memFlashText
+                  ? memFlashText
+                  : `${state.memory.privateTotalMb || state.memory.totalAppMb} MB`}
             </button>
           )}
           <button

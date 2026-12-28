@@ -7,7 +7,16 @@ export type LayoutMode = 'dual' | 'triple-cols' | 'triple-main-right' | 'quad';
 export type ThemeId = ThemeVariant;
 export type { ThemeAppearance, ThemeVariant, HotkeyMap, OptimizerMode };
 
-export type AuthNoteKind = 'email-ok' | 'google-blocked' | 'microsoft' | 'web';
+export type AuthNoteKind = 'email-ok' | 'google-blocked' | 'microsoft' | 'web' | 'local-hub';
+
+export interface LocalToolsStatus {
+  antigravityIdePath: string | null;
+  antigravityCliPath: string | null;
+  antigravityHubRunning: boolean;
+  antigravityHubUrl: string;
+  hubManagedByApp: boolean;
+  codexCliPath: string | null;
+}
 
 export interface ProviderDef {
   id: string;
@@ -208,6 +217,9 @@ export interface AppState {
   findBarOpen: boolean;
   globalSnipRegistered: boolean;
   lowEndActiveAtBoot: boolean;
+  useSystemFrame: boolean;
+  traySupported: boolean;
+  isCrostini: boolean;
 }
 
 export interface Rect {
@@ -280,6 +292,7 @@ export interface ForAllBridge {
   dismissToast: () => Promise<void>;
   // Dividers
   startDividerDrag: (dividerId: DividerId, cursor: string) => void;
+  moveDividerDrag: (localX: number, localY: number) => void;
   finishDividerDrag: () => void;
   resetDivider: (workspaceId: string, dividerId: DividerId) => Promise<void>;
   // Overlay
@@ -320,10 +333,17 @@ export interface ForAllBridge {
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   clearPartitionData: (instanceId: string) => Promise<void>;
   relaunchApp: () => Promise<void>;
+  // Local coding agents (Antigravity IDE / agy --hub / Codex CLI)
+  getLocalToolsStatus: () => Promise<LocalToolsStatus>;
+  launchAntigravityIde: (chooseFolder?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  startAntigravityHub: (opts?: { chooseFolder?: boolean; openTab?: boolean }) => Promise<{ ok: boolean; url?: string; error?: string }>;
+  stopAntigravityHub: () => Promise<void>;
+  launchCodexCli: (chooseFolder?: boolean) => Promise<{ ok: boolean; error?: string }>;
   // Content size sync (for accurate shell layout)
   getContentSize: () => Promise<{ width: number; height: number }>;
   onContentResized: (cb: (size: { width: number; height: number }) => void) => () => void;
   onLiveRatios: (cb: (payload: { workspaceId: string; ratios: SplitRatios }) => void) => () => void;
+  onMemoryUpdated: (cb: (snapshot: MemorySnapshot) => void) => () => void;
 }
 
 declare global {

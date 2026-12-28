@@ -7,8 +7,14 @@ export const ToastApp: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null);
 
   useEffect(() => {
-    window.forAll.getState().then(setState);
-    return window.forAll.onStateChanged(setState);
+    let gotLive = false;
+    window.forAll.getState().then((s) => {
+      if (!gotLive) setState(s);
+    });
+    return window.forAll.onStateChanged((next) => {
+      gotLive = true;
+      setState(next);
+    });
   }, []);
 
   useThemeVars(

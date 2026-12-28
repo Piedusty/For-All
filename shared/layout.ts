@@ -212,40 +212,40 @@ export function updateRatiosForPointer(
   if (dividerId === 'dual-x') {
     const availW = Math.max(80, usableW - g);
     const minRatio = Math.min(0.35, CHROME.MIN_PANE_W / availW);
-    next.dual.x = clampRatio(localX / availW, minRatio, 1 - minRatio);
+    next.dual.x = clampRatio((localX - g / 2) / availW, minRatio, 1 - minRatio);
   } else if (dividerId === 'triple-x1') {
     const availW = Math.max(120, usableW - g * 2);
     const minRatio = Math.min(0.25, CHROME.MIN_TRIPLE_COL_W / availW);
     const maxR = Math.max(minRatio, next['triple-cols'].x2 - minRatio);
-    next['triple-cols'].x1 = clampRatio(localX / availW, minRatio, maxR);
+    next['triple-cols'].x1 = clampRatio((localX - g / 2) / availW, minRatio, maxR);
   } else if (dividerId === 'triple-x2') {
     const availW = Math.max(120, usableW - g * 2);
     const minRatio = Math.min(0.25, CHROME.MIN_TRIPLE_COL_W / availW);
     const minR = Math.min(1 - minRatio, next['triple-cols'].x1 + minRatio);
-    next['triple-cols'].x2 = clampRatio((localX - g) / availW, minR, 1 - minRatio);
+    next['triple-cols'].x2 = clampRatio((localX - g * 1.5) / availW, minR, 1 - minRatio);
   } else if (dividerId === 'triple-main-x') {
     const availW = Math.max(80, usableW - g);
     const minRatio = Math.min(0.35, CHROME.MIN_PANE_W / availW);
-    next['triple-main-right'].x = clampRatio(localX / availW, minRatio, 1 - minRatio);
+    next['triple-main-right'].x = clampRatio((localX - g / 2) / availW, minRatio, 1 - minRatio);
   } else if (dividerId === 'triple-right-y') {
     const availH = Math.max(80, usableH - g);
     const minRatio = Math.min(0.35, CHROME.MIN_PANE_H / availH);
-    next['triple-main-right'].yRight = clampRatio((localY - top) / availH, minRatio, 1 - minRatio);
+    next['triple-main-right'].yRight = clampRatio((localY - top - g / 2) / availH, minRatio, 1 - minRatio);
   } else if (dividerId === 'quad-x') {
     const availW = Math.max(80, usableW - g);
     const minRatio = Math.min(0.35, CHROME.MIN_PANE_W / availW);
-    next.quad.x = clampRatio(localX / availW, minRatio, 1 - minRatio);
+    next.quad.x = clampRatio((localX - g / 2) / availW, minRatio, 1 - minRatio);
   } else if (dividerId === 'quad-y') {
     const availH = Math.max(80, usableH - g);
     const minRatio = Math.min(0.35, CHROME.MIN_PANE_H / availH);
-    next.quad.y = clampRatio((localY - top) / availH, minRatio, 1 - minRatio);
+    next.quad.y = clampRatio((localY - top - g / 2) / availH, minRatio, 1 - minRatio);
   } else if (dividerId === 'quad-cross') {
     const availW = Math.max(80, usableW - g);
     const availH = Math.max(80, usableH - g);
     const minWR = Math.min(0.35, CHROME.MIN_PANE_W / availW);
     const minHR = Math.min(0.35, CHROME.MIN_PANE_H / availH);
-    next.quad.x = clampRatio(localX / availW, minWR, 1 - minWR);
-    next.quad.y = clampRatio((localY - top) / availH, minHR, 1 - minHR);
+    next.quad.x = clampRatio((localX - g / 2) / availW, minWR, 1 - minWR);
+    next.quad.y = clampRatio((localY - top - g / 2) / availH, minHR, 1 - minHR);
   }
 
   return next;

@@ -13,6 +13,7 @@ export interface ViewPoolCallbacks {
 
 export class ViewPool {
   private views = new Map<string, WebContentsView>();
+  private lastBounds = new WeakMap<WebContentsView, Rect>();
   private win: BaseWindow;
   private sessions: SessionRegistry;
   private callbacks: ViewPoolCallbacks;
@@ -35,6 +36,28 @@ export class ViewPool {
       return undefined;
     }
     return v;
+  }
+
+  setViewBounds(instanceId: string, rect: Rect): void {
+    const view = this.get(instanceId);
+    if (!view) return;
+    const nextRect: Rect = {
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.max(40, Math.round(rect.width)),
+      height: Math.max(40, Math.round(rect.height)),
+    };
+    const prev = this.lastBounds.get(view);
+    if (
+      !prev ||
+      prev.x !== nextRect.x ||
+      prev.y !== nextRect.y ||
+      prev.width !== nextRect.width ||
+      prev.height !== nextRect.height
+    ) {
+      view.setBounds(nextRect);
+      this.lastBounds.set(view, nextRect);
+    }
   }
 
   getActivePids(): Array<{ instanceId: string; pid: number }> {
@@ -108,8 +131,9 @@ export class ViewPool {
     });
 
     wc.on('page-favicon-updated', (_e, favicons) => {
-      if (favicons && favicons.length > 0) {
-        this.callbacks.onInstanceUpdated(inst.id, { faviconUrl: favicons[0] });
+      const safe = favicons?.find((u) => /^(https?:\/\/|data:image\/)/i.test(u));
+      if (safe) {
+        this.callbacks.onInstanceUpdated(inst.id, { faviconUrl: safe });
       }
     });
 
@@ -158,14 +182,20 @@ export class ViewPool {
         };
       }
       if (this.sessions.isAuthOrSameOriginPopup(url, currentUrl)) {
-        this.sessions.openControlledAuthWindow(this.win, inst.partition, url, `${inst.name} Sign In`);
+        this.sessions.openControlledAuthWindow(
+          this.win,
+          inst.partition,
+          url,
+          `${inst.name} Sign In`,
+          (blockedUrl) => this.callbacks.onGoogleBlocked(inst.id, blockedUrl || inst.url)
+        );
         return { action: 'deny' };
       }
       if (url.startsWith('https://') || url.startsWith('http://')) {
         if (this.callbacks.getOpenExternalInTab()) {
           this.callbacks.onOpenExternalLinkInTab(url);
         } else {
-          shell.openExternal(url);
+          shell.openExternal(url).catch(() => {});
         }
       }
       return { action: 'deny' };
@@ -173,6 +203,9 @@ export class ViewPool {
 
     // Guard blank auth popups so Google OAuth shows the honest floating notice instead of a blocked error screen
     wc.on('did-create-window', (childWin) => {
+      if (process.platform === 'linux' && !childWin.isDestroyed()) {
+        childWin.removeMenu();
+      }
       const checkGoogle = (e: Electron.Event, navUrl: string) => {
         if (this.sessions.isGoogleAccountsUrl(navUrl)) {
           e.preventDefault();
@@ -188,7 +221,7 @@ export class ViewPool {
           this.callbacks.onGoogleBlocked(inst.id, inst.url);
           return { action: 'deny' };
         }
-        if (nested.startsWith('http://') || nested.startsWith('https://')) {
+        if (/^https?:\/\//i.test(nested) && !childWin.isDestroyed()) {
           childWin.webContents.loadURL(nested).catch(() => {});
         }
         return { action: 'deny' };
@@ -198,7 +231,7 @@ export class ViewPool {
     // Native right-click menu
     wc.on('context-menu', (_e, params) => {
       const template: Electron.MenuItemConstructorOptions[] = [];
-      if (params.linkURL) {
+      if (params.linkURL && /^https?:\/\//i.test(params.linkURL)) {
         template.push(
           {
             label: 'Open Link in New Internal Tab',
@@ -206,7 +239,9 @@ export class ViewPool {
           },
           {
             label: 'Open Link in Default Browser',
-            click: () => shell.openExternal(params.linkURL),
+            click: () => {
+              shell.openExternal(params.linkURL).catch(() => {});
+            },
           },
           {
             label: 'Copy Link Address',
@@ -259,8 +294,20 @@ export class ViewPool {
 
     wc.on('render-process-gone', (_e, details) => {
       if (details.reason !== 'clean-exit') {
-        this.callbacks.onInstanceUpdated(inst.id, { isLoading: false, hibernated: true });
+        try {
+          if (!this.win.isDestroyed() && this.win.contentView.children.includes(view)) {
+            this.win.contentView.removeChildView(view);
+          }
+        } catch {
+          // ignore detach failure on crashed view
+        }
         this.views.delete(inst.id);
+        this.callbacks.onInstanceUpdated(inst.id, {
+          isLoading: false,
+          audioPlaying: false,
+          hibernated: true,
+          memoryMb: undefined,
+        });
       }
     });
 
@@ -283,12 +330,23 @@ export class ViewPool {
       if (!cv.children.includes(view)) {
         cv.addChildView(view);
       }
-      view.setBounds({
+      const nextRect: Rect = {
         x: Math.round(rect.x),
         y: Math.round(rect.y),
         width: Math.max(40, Math.round(rect.width)),
         height: Math.max(40, Math.round(rect.height)),
-      });
+      };
+      const prev = this.lastBounds.get(view);
+      if (
+        !prev ||
+        prev.x !== nextRect.x ||
+        prev.y !== nextRect.y ||
+        prev.width !== nextRect.width ||
+        prev.height !== nextRect.height
+      ) {
+        view.setBounds(nextRect);
+        this.lastBounds.set(view, nextRect);
+      }
     }
 
     // Detach any non-visible AI views without destroying them (zero reloads!)
@@ -318,6 +376,17 @@ export class ViewPool {
     } catch {
       // ignore teardown errors
     }
+  }
+
+  disposeAllExcept(keepIds: Set<string>): number {
+    let count = 0;
+    for (const id of [...this.views.keys()]) {
+      if (!keepIds.has(id)) {
+        this.disposeView(id);
+        count++;
+      }
+    }
+    return count;
   }
 
   disposeAll(): void {

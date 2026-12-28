@@ -53,6 +53,8 @@ import {
   TopTab,
   WorkspaceTopTab,
 } from '../../shared/types';
+import { isCrostiniLinux, isWaylandOzone } from './linux-env';
+import { ANTIGRAVITY_HUB_URL, LocalIntegrations } from './local-integrations';
 import { MemoryGuard } from './memory-guard';
 import { PersistedData, PersistenceStore } from './persistence-store';
 import { openUrlInChromeApp, SessionRegistry } from './session-registry';
@@ -61,6 +63,15 @@ import { ViewPool } from './view-pool';
 
 function makeId(prefix: string): string {
   return `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function isSafeHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 function defaultWorkspaceName(layout: LayoutMode): string {
@@ -88,6 +99,7 @@ export class AppController {
   private sessions = new SessionRegistry();
   private store: PersistenceStore;
   private snip = new SnipService();
+  private localTools = new LocalIntegrations();
   private memoryGuard = new MemoryGuard();
 
   private data: PersistedData;
@@ -97,6 +109,7 @@ export class AppController {
   private broadcastOpen = false;
   private broadcastTargets: string[] = [];
   private findBarOpen = false;
+  private optimizeInFlight = false;
   private isMaximized = false;
   private hotkeyRecording = false;
   private overlay: OverlayPayload = { mode: 'none' };
@@ -115,9 +128,25 @@ export class AppController {
   private dragTimer: NodeJS.Timeout | null = null;
   private tweenTimer: NodeJS.Timeout | null = null;
   private resizeTimer: NodeJS.Timeout | null = null;
+  private settleResizeTimer: NodeJS.Timeout | null = null;
+  private lateSettleResizeTimer: NodeJS.Timeout | null = null;
+  private overlayIdleTimer: NodeJS.Timeout | null = null;
+  private toastIdleTimer: NodeJS.Timeout | null = null;
+  private lastShellBounds: Rect | null = null;
+  private lastToastBounds: Rect | null = null;
+  private lastSentSize: { width: number; height: number } | null = null;
+  private usingPointerDrag = false;
   private hibernateCheckTimer: NodeJS.Timeout | null = null;
   private animatedBottomReserve = 0;
   private animatedFindOffset = 0;
+  private preMaximizeBounds: Rect | null = null;
+  private manualMaximized = false;
+  private readonly useSystemFrame = process.platform === 'linux';
+  private readonly isCrostini = isCrostiniLinux();
+  private readonly isWayland = isWaylandOzone();
+  private readonly traySupported = !isCrostiniLinux();
+  private lastSnipTriggerAt = 0;
+  private snipInFlight = false;
 
   constructor(store: PersistenceStore, lowEndActiveAtBoot = false) {
     this.store = store;
@@ -132,23 +161,79 @@ export class AppController {
     const primary = screen.getPrimaryDisplay().workArea;
     const winW = Math.min(saved?.width || CHROME.DEFAULT_WINDOW_W, primary.width);
     const winH = Math.min(saved?.height || CHROME.DEFAULT_WINDOW_H, primary.height);
+    let winX = saved?.x;
+    let winY = saved?.y;
+    if (winX !== undefined && winY !== undefined) {
+      const visibleOnAnyDisplay = screen.getAllDisplays().some((d) => {
+        const wa = d.workArea;
+        return (
+          winX! + winW > wa.x + 80 &&
+          winX! < wa.x + wa.width - 80 &&
+          winY! + 40 >= wa.y &&
+          winY! < wa.y + wa.height - 60
+        );
+      });
+      if (!visibleOnAnyDisplay) {
+        winX = undefined;
+        winY = undefined;
+      }
+    }
 
     const stripBg = this.getStripBgColor();
+    // Clamp minimum window size to display workArea so scaled ChromeOS Flex laptops never clip off-screen!
+    const minW = Math.max(480, Math.min(CHROME.MIN_WINDOW_W, primary.width));
+    const minH = Math.max(360, Math.min(CHROME.MIN_WINDOW_H, primary.height));
     this.win = new BaseWindow({
-      width: Math.max(CHROME.MIN_WINDOW_W, winW),
-      height: Math.max(CHROME.MIN_WINDOW_H, winH),
-      x: saved?.x,
-      y: saved?.y,
-      minWidth: CHROME.MIN_WINDOW_W,
-      minHeight: CHROME.MIN_WINDOW_H,
-      frame: false,
+      width: Math.max(minW, winW),
+      height: Math.max(minH, winH),
+      x: winX,
+      y: winY,
+      minWidth: minW,
+      minHeight: minH,
+      // Native ChromeOS/Linux window frame fixes broken maximize, snap, and drag under Sommelier!
+      frame: this.useSystemFrame,
+      resizable: true,
+      maximizable: true,
+      minimizable: true,
       title: 'For All',
       backgroundColor: stripBg,
       icon: iconPath,
     });
 
+    if (process.platform === 'linux') {
+      // Keep minimal Edit roles registered so Ctrl+C/V/X/A/Z continue working while hiding the native GTK menu bar!
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate([
+          {
+            label: 'Edit',
+            submenu: [
+              { role: 'undo' },
+              { role: 'redo' },
+              { type: 'separator' },
+              { role: 'cut' },
+              { role: 'copy' },
+              { role: 'paste' },
+              { role: 'selectAll' },
+            ],
+          },
+        ])
+      );
+      this.win.setAutoHideMenuBar(true);
+      this.win.removeMenu();
+    }
+
     if (saved?.maximized) {
       this.win.maximize();
+      if (process.platform === 'linux') {
+        // Sommelier sometimes ignores pre-show maximize(); re-sync bounds shortly after map.
+        setTimeout(() => {
+          if (this.win.isDestroyed()) return;
+          this.isMaximized = this.win.isMaximized();
+          this.syncShellAndViews();
+          this.sendContentSize();
+          this.pushState();
+        }, 260);
+      }
     }
     this.isMaximized = this.win.isMaximized();
 
@@ -166,6 +251,9 @@ export class AppController {
     });
     this.shellView.setBackgroundColor(stripBg);
     this.win.contentView.addChildView(this.shellView);
+    const initSz = this.getSafeContentSize();
+    this.shellView.setBounds({ x: 0, y: 0, width: initSz.width, height: initSz.height });
+    this.lastShellBounds = { x: 0, y: 0, width: initSz.width, height: initSz.height };
 
     this.shellView.webContents.on('before-input-event', (event, input) => {
       this.handleShortcut(input, event);
@@ -176,6 +264,14 @@ export class AppController {
       onInstanceUpdated: (id, patch) => {
         const inst = this.findInstance(id);
         if (!inst) return;
+        let changed = false;
+        for (const [k, v] of Object.entries(patch)) {
+          if ((inst as unknown as Record<string, unknown>)[k] !== v) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return;
         Object.assign(inst, patch);
         this.pushState();
         if (patch.lastTitle || patch.faviconUrl || patch.url || patch.hibernated !== undefined) {
@@ -224,6 +320,7 @@ export class AppController {
 
     app.on('before-quit', () => {
       this.isQuitting = true;
+      this.localTools.dispose();
     });
 
     this.createTray(iconPath);
@@ -233,7 +330,8 @@ export class AppController {
   }
 
   private createTray(iconPath?: string): void {
-    if (!iconPath || this.tray) return;
+    // ChromeOS Flex Crostini has no system tray; creating a hidden tray icon can trap users on window close!
+    if (!iconPath || this.tray || !this.traySupported) return;
     try {
       this.tray = new Tray(iconPath);
       this.tray.setToolTip('For All — Multi-AI Workspace');
@@ -307,7 +405,7 @@ export class AppController {
   }
 
   private restartMemoryGuard(): void {
-    const interval = this.data.settings.lowEndMode ? 15_000 : 5_000;
+    const interval = this.data.settings.lowEndMode || this.isCrostini ? 15_000 : 5_000;
     this.memoryGuard.start(
       interval,
       (snapshot) => {
@@ -315,7 +413,13 @@ export class AppController {
         for (const inst of this.data.instances) {
           inst.memoryMb = snapshot.byInstanceId[inst.id];
         }
-        this.pushState();
+        // Lightweight dedicated event — NEVER serialize full AppState (thumbnails/prompts) on a timer!
+        if (this.shellView && !this.shellView.webContents.isDestroyed()) {
+          this.shellView.webContents.send('memory:updated', snapshot);
+        }
+        if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
+          this.overlayView.webContents.send('memory:updated', snapshot);
+        }
       },
       () => this.viewPool.getActivePids(),
       () => (this.shellView.webContents.isDestroyed() ? null : this.shellView.webContents.getOSProcessId())
@@ -374,61 +478,122 @@ export class AppController {
     hibernatedCount: number;
     afterMb: number;
   }> {
-    const before = this.memoryGuard.getSnapshotNow(
-      () => this.viewPool.getActivePids(),
-      () => (this.shellView.webContents.isDestroyed() ? null : this.shellView.webContents.getOSProcessId())
-    );
+    if (this.optimizeInFlight) {
+      const cur = this.memory.privateTotalMb || this.memory.totalAppMb;
+      return { freedMb: 0, hibernatedCount: 0, afterMb: cur };
+    }
+    this.optimizeInFlight = true;
+    try {
+      const getShellPid = () =>
+        this.shellView.webContents.isDestroyed() ? null : this.shellView.webContents.getOSProcessId();
+      const before = this.memoryGuard.getSnapshotNow(
+        () => this.viewPool.getActivePids(),
+        getShellPid
+      );
+      const beforePids = new Set(this.viewPool.getActivePids().map((p) => p.pid));
+      const beforeMb = before.privateTotalMb || before.totalAppMb;
 
-    // 1. Hibernate all hidden/background AI views (frees ~200-450MB each)
-    const visible = this.getVisibleInstanceIds();
-    let hibernatedCount = 0;
-    for (const inst of this.data.instances) {
-      if (!visible.has(inst.id) && !inst.hibernated) {
-        this.viewPool.disposeView(inst.id);
-        inst.hibernated = true;
-        inst.isLoading = false;
-        inst.audioPlaying = false;
-        inst.memoryMb = undefined;
-        hibernatedCount++;
+      // 1. Hibernate all hidden/background AI views + sweep any orphaned views in ViewPool
+      const visible = this.getVisibleInstanceIds();
+      let hibernatedCount = 0;
+      const disposedPids: number[] = [];
+      for (const inst of this.data.instances) {
+        if (!visible.has(inst.id)) {
+          const existingView = this.viewPool.get(inst.id);
+          if (existingView && !existingView.webContents.isDestroyed()) {
+            const pid = existingView.webContents.getOSProcessId();
+            if (pid > 0) disposedPids.push(pid);
+          }
+          if (!inst.hibernated || existingView) {
+            this.viewPool.disposeView(inst.id);
+            if (!inst.hibernated) hibernatedCount++;
+            inst.hibernated = true;
+            inst.isLoading = false;
+            inst.audioPlaying = false;
+            inst.memoryMb = undefined;
+          }
+        }
       }
-    }
+      hibernatedCount += this.viewPool.disposeAllExcept(visible);
 
-    // 2. Destroy hidden helper views instead of keeping their Chromium renderers warm
-    if (this.overlay.mode === 'none') this.disposeHelperView('overlay');
-    if (!this.toast) this.disposeHelperView('toast');
-
-    // 3. Flush & purge HTTP caches across every active session partition
-    const partitions = new Set(this.data.instances.map((i) => i.partition));
-    for (const p of partitions) {
-      try {
-        const ses = session.fromPartition(p);
-        ses.flushStorageData();
-        await ses.clearCache();
-      } catch {
-        // ignore cache clear failure
+      // 2. Destroy hidden overlay renderer (keep toastView alive if we're about to show the result toast immediately!)
+      if (this.overlay.mode === 'none') {
+        if (this.overlayIdleTimer) {
+          clearTimeout(this.overlayIdleTimer);
+          this.overlayIdleTimer = null;
+        }
+        this.disposeHelperView('overlay');
       }
-    }
 
-    // Brief settle so OS reclaims closed renderer working sets
-    await new Promise((r) => setTimeout(r, 350));
+      // 3. Flush storage & purge HTTP + V8 bytecode caches across defaultSession and every active partition
+      const sessionsToClean = new Set<Electron.Session>([session.defaultSession]);
+      for (const inst of this.data.instances) {
+        try {
+          sessionsToClean.add(session.fromPartition(inst.partition));
+        } catch {
+          // ignore
+        }
+      }
+      for (const ses of sessionsToClean) {
+        try {
+          ses.flushStorageData();
+          await ses.clearCache();
+          if (typeof ses.clearCodeCaches === 'function') {
+            await ses.clearCodeCaches({});
+          }
+        } catch {
+          // ignore cache clear failure
+        }
+      }
 
-    const after = this.memoryGuard.getSnapshotNow(
-      () => this.viewPool.getActivePids(),
-      () => (this.shellView.webContents.isDestroyed() ? null : this.shellView.webContents.getOSProcessId())
-    );
-    this.memory = after;
-    for (const inst of this.data.instances) {
-      inst.memoryMb = after.byInstanceId[inst.id];
+      // 4. Optional GC hook if exposed
+      if (typeof (global as { gc?: () => void }).gc === 'function') {
+        try {
+          (global as { gc: () => void }).gc();
+        } catch {
+          // ignore
+        }
+      }
+
+      // 5. Wait up to 1.2s for disposed renderer PIDs to actually exit so the OS reclaims RAM before re-measuring
+      const waitEnd = Date.now() + (disposedPids.length > 0 ? 1200 : 350);
+      while (Date.now() < waitEnd) {
+        await new Promise((r) => setTimeout(r, 150));
+        if (disposedPids.length === 0) break;
+        const alivePids = new Set(app.getAppMetrics().map((m) => m.pid));
+        const stillAlive = disposedPids.some((pid) => beforePids.has(pid) && alivePids.has(pid));
+        if (!stillAlive) break;
+      }
+
+      const after = this.memoryGuard.getSnapshotNow(
+        () => this.viewPool.getActivePids(),
+        getShellPid
+      );
+      this.memory = after;
+      for (const inst of this.data.instances) {
+        inst.memoryMb = after.byInstanceId[inst.id];
+      }
+      const afterMb = after.privateTotalMb || after.totalAppMb;
+      const freedMb = Math.max(0, beforeMb - afterMb);
+      const msg =
+        hibernatedCount > 0
+          ? `RAM optimized: ${beforeMb} → ${afterMb} MB (−${freedMb} MB · slept ${hibernatedCount} hidden tab${hibernatedCount === 1 ? '' : 's'}, purged caches).`
+          : freedMb > 0
+            ? `RAM optimized: ${beforeMb} → ${afterMb} MB (−${freedMb} MB · purged HTTP & code caches).`
+            : `RAM optimized: ${afterMb} MB (purged HTTP & code caches; active pane${visible.size === 1 ? '' : 's'} kept live).`;
+      this.showToast(msg, 'success');
+      if (this.shellView && !this.shellView.webContents.isDestroyed()) {
+        this.shellView.webContents.send('memory:updated', after);
+      }
+      if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
+        this.overlayView.webContents.send('memory:updated', after);
+      }
+      this.pushState();
+      this.schedulePersist();
+      return { freedMb, hibernatedCount, afterMb };
+    } finally {
+      this.optimizeInFlight = false;
     }
-    const freedMb = Math.max(0, before.totalAppMb - after.totalAppMb);
-    const msg =
-      hibernatedCount > 0 || freedMb > 0
-        ? `Optimized RAM: freed ~${freedMb} MB (slept ${hibernatedCount} hidden tab${hibernatedCount === 1 ? '' : 's'}, purged caches).`
-        : 'Caches purged. All visible panes stay active.';
-    this.showToast(msg, 'success');
-    this.pushState();
-    this.schedulePersist();
-    return { freedMb, hibernatedCount, afterMb: after.totalAppMb };
   }
 
   private resolveIconPath(): string | undefined {
@@ -502,7 +667,14 @@ export class AppController {
         backgroundThrottling: false,
       },
     });
-    this.toastView.setBackgroundColor('#00000000');
+    this.toastView.setBackgroundColor(
+      process.platform === 'linux' &&
+        (this.data.settings.softwareRendering ||
+          process.env.FOR_ALL_SOFTWARE === '1' ||
+          process.argv.includes('--disable-gpu'))
+        ? this.getStripBgColor()
+        : '#00000000'
+    );
     const toastHtml = this.resolveRendererHtml('toast.html');
     this.toastView.webContents.loadFile(toastHtml).catch(() => {});
     this.toastView.webContents.once('did-finish-load', () => {
@@ -511,15 +683,89 @@ export class AppController {
     return this.toastView;
   }
 
+  private scheduleHelperDispose(which: 'overlay' | 'toast'): void {
+    if (this.data.settings.lowEndMode) {
+      this.disposeHelperView(which);
+      return;
+    }
+    if (process.platform !== 'linux') return;
+    // Reuse warm helper renderers briefly on Linux/Crostini to eliminate 5s spawn/teardown CPU spikes!
+    if (which === 'overlay') {
+      if (this.overlayIdleTimer) clearTimeout(this.overlayIdleTimer);
+      this.overlayIdleTimer = setTimeout(() => {
+        this.overlayIdleTimer = null;
+        if (this.overlay.mode === 'none') this.disposeHelperView('overlay');
+      }, 45_000);
+    } else {
+      if (this.toastIdleTimer) clearTimeout(this.toastIdleTimer);
+      this.toastIdleTimer = setTimeout(() => {
+        this.toastIdleTimer = null;
+        if (!this.toast) this.disposeHelperView('toast');
+      }, 60_000);
+    }
+  }
+
+  private cancelHelperDispose(which: 'overlay' | 'toast'): void {
+    if (which === 'overlay' && this.overlayIdleTimer) {
+      clearTimeout(this.overlayIdleTimer);
+      this.overlayIdleTimer = null;
+    }
+    if (which === 'toast' && this.toastIdleTimer) {
+      clearTimeout(this.toastIdleTimer);
+      this.toastIdleTimer = null;
+    }
+  }
+
+  private scheduleBoundsSync(settleToo = false): void {
+    if (this.resizeTimer) clearTimeout(this.resizeTimer);
+    if (this.settleResizeTimer) {
+      clearTimeout(this.settleResizeTimer);
+      this.settleResizeTimer = null;
+    }
+    if (this.lateSettleResizeTimer) {
+      clearTimeout(this.lateSettleResizeTimer);
+      this.lateSettleResizeTimer = null;
+    }
+    const delay = process.platform === 'linux' ? 35 : 16;
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null;
+      this.syncShellAndViews();
+      this.sendContentSize();
+      this.saveWindowBounds();
+    }, delay);
+
+    if (settleToo || process.platform === 'linux') {
+      // Multi-pass settle fixes Sommelier/Wayland firing 'resize'/'maximize' before geometry settles!
+      this.settleResizeTimer = setTimeout(() => {
+        this.settleResizeTimer = null;
+        if (!this.win.isDestroyed()) {
+          this.syncShellAndViews();
+          this.sendContentSize();
+        }
+      }, 180);
+      if (process.platform === 'linux') {
+        this.lateSettleResizeTimer = setTimeout(() => {
+          this.lateSettleResizeTimer = null;
+          if (!this.win.isDestroyed()) {
+            this.syncShellAndViews();
+            this.sendContentSize();
+          }
+        }, 420);
+      }
+    }
+  }
+
+  private getSafeContentSize(): { width: number; height: number } {
+    const cb = this.win.getContentBounds();
+    return {
+      width: Math.max(200, Math.round(cb.width)),
+      height: Math.max(200, Math.round(cb.height)),
+    };
+  }
+
   private bindWindowEvents(): void {
     this.win.on('resize', () => {
-      if (this.resizeTimer) clearTimeout(this.resizeTimer);
-      this.resizeTimer = setTimeout(() => {
-        this.resizeTimer = null;
-        this.syncShellAndViews();
-        this.sendContentSize();
-        this.saveWindowBounds();
-      }, 16);
+      this.scheduleBoundsSync(false);
     });
 
     this.win.on('move', () => {
@@ -528,18 +774,28 @@ export class AppController {
 
     this.win.on('maximize', () => {
       this.isMaximized = true;
-      this.syncShellAndViews();
-      this.sendContentSize();
+      this.manualMaximized = true;
+      this.scheduleBoundsSync(true);
       this.pushState();
-      this.saveWindowBounds();
     });
 
     this.win.on('unmaximize', () => {
       this.isMaximized = false;
-      this.syncShellAndViews();
-      this.sendContentSize();
+      this.manualMaximized = false;
+      this.scheduleBoundsSync(true);
       this.pushState();
-      this.saveWindowBounds();
+    });
+
+    this.win.on('restore', () => {
+      this.scheduleBoundsSync(true);
+    });
+
+    this.win.on('enter-full-screen', () => {
+      this.scheduleBoundsSync(true);
+    });
+
+    this.win.on('leave-full-screen', () => {
+      this.scheduleBoundsSync(true);
     });
 
     this.win.on('blur', () => {
@@ -547,7 +803,7 @@ export class AppController {
     });
 
     this.win.on('close', (e) => {
-      if (!this.isQuitting && this.data.settings.minimizeToTray && this.tray) {
+      if (!this.isQuitting && this.data.settings.minimizeToTray && this.tray && this.traySupported) {
         e.preventDefault();
         this.win.hide();
         // Low-end optimization: release hidden helper renderers when tucked in tray
@@ -563,6 +819,11 @@ export class AppController {
       this.finishDividerDrag();
       this.closeSnipWindow();
       this.memoryGuard.stop();
+      if (this.resizeTimer) clearTimeout(this.resizeTimer);
+      if (this.settleResizeTimer) clearTimeout(this.settleResizeTimer);
+      if (this.lateSettleResizeTimer) clearTimeout(this.lateSettleResizeTimer);
+      if (this.overlayIdleTimer) clearTimeout(this.overlayIdleTimer);
+      if (this.toastIdleTimer) clearTimeout(this.toastIdleTimer);
       if (this.hibernateCheckTimer) clearInterval(this.hibernateCheckTimer);
       if (this.toastTimer) clearTimeout(this.toastTimer);
       if (this.tray) {
@@ -570,6 +831,7 @@ export class AppController {
         this.tray = null;
       }
       this.store.saveNow(this.data);
+      this.localTools.dispose();
       this.viewPool.disposeAll();
       this.disposeHelperView('overlay');
       this.disposeHelperView('toast');
@@ -581,8 +843,14 @@ export class AppController {
 
   private saveWindowBounds(): void {
     if (this.win.isDestroyed()) return;
-    const maximized = this.win.isMaximized();
-    const b = maximized ? this.data.windowBounds : this.win.getBounds();
+    const maximized = this.win.isMaximized() || this.manualMaximized;
+    const b: { x?: number; y?: number; width: number; height: number } = maximized
+      ? this.data.windowBounds ||
+        this.preMaximizeBounds || {
+          width: CHROME.DEFAULT_WINDOW_W,
+          height: CHROME.DEFAULT_WINDOW_H,
+        }
+      : this.win.getBounds();
     if (b) {
       this.data.windowBounds = {
         x: b.x,
@@ -597,7 +865,15 @@ export class AppController {
 
   private sendContentSize(): void {
     if (this.win.isDestroyed() || this.shellView.webContents.isDestroyed()) return;
-    const [width, height] = this.win.getContentSize();
+    const { width, height } = this.getSafeContentSize();
+    if (
+      this.lastSentSize &&
+      this.lastSentSize.width === width &&
+      this.lastSentSize.height === height
+    ) {
+      return;
+    }
+    this.lastSentSize = { width, height };
     this.shellView.webContents.send('window:resized', { width, height });
   }
 
@@ -635,7 +911,11 @@ export class AppController {
     return set;
   }
 
-  private getState(): AppState {
+  private getState(includeSnipThumbs = false): AppState {
+    // Strip heavy base64 PNG thumbnails unless History overlay is actively open (huge IPC speedup!)
+    const snipHistory = includeSnipThumbs
+      ? this.data.snipHistory
+      : this.data.snipHistory.map((s) => ({ ...s, thumbDataUrl: '' }));
     return {
       instances: this.data.instances,
       topTabs: this.data.topTabs,
@@ -645,7 +925,7 @@ export class AppController {
       customSites: this.data.customSites,
       customPrompts: this.data.customPrompts,
       recentPrompts: this.data.recentPrompts,
-      snipHistory: this.data.snipHistory,
+      snipHistory,
       scratchpadCards: this.data.scratchpadCards,
       scratchpadNotes: this.data.scratchpadNotes,
       settings: this.data.settings,
@@ -660,19 +940,24 @@ export class AppController {
       findBarOpen: this.findBarOpen,
       globalSnipRegistered: this.globalSnipRegistered,
       lowEndActiveAtBoot: this.lowEndActiveAtBoot,
+      useSystemFrame: this.useSystemFrame,
+      traySupported: this.traySupported,
+      isCrostini: this.isCrostini,
     };
   }
 
   private pushState(): void {
-    const state = this.getState();
+    const leanState = this.getState(false);
     if (this.shellView && !this.shellView.webContents.isDestroyed()) {
-      this.shellView.webContents.send('state:changed', state);
+      this.shellView.webContents.send('state:changed', leanState);
     }
     if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
-      this.overlayView.webContents.send('state:changed', state);
+      const overlayState =
+        this.overlay.mode === 'history' ? this.getState(true) : leanState;
+      this.overlayView.webContents.send('state:changed', overlayState);
     }
     if (this.toastView && !this.toastView.webContents.isDestroyed()) {
-      this.toastView.webContents.send('state:changed', state);
+      this.toastView.webContents.send('state:changed', leanState);
     }
   }
 
@@ -687,20 +972,21 @@ export class AppController {
     actionUrl?: string
   ): void {
     if (this.toastTimer) clearTimeout(this.toastTimer);
+    this.cancelHelperDispose('toast');
     this.toast = { id: makeId('toast'), message, tone, actionLabel, actionUrl };
     this.syncShellAndViews();
     this.pushState();
     this.toastTimer = setTimeout(() => {
       this.toast = null;
       this.syncShellAndViews();
-      if (this.data.settings.lowEndMode) {
-        this.disposeHelperView('toast');
-      }
+      this.scheduleHelperDispose('toast');
       this.pushState();
     }, tone === 'warning' ? 9000 : 5000);
   }
 
   private isFluidEnabled(): boolean {
+    // Skip 60Hz Main-process setBounds tweens only on Crostini (Sommelier round-trips stutter badly)
+    if (this.isCrostini) return false;
     return Boolean(this.data.settings.animations && !this.data.settings.lowEndMode);
   }
 
@@ -713,7 +999,7 @@ export class AppController {
 
   private applyAnimatedBounds(bottomReserve: number, findOffset: number): void {
     if (this.win.isDestroyed()) return;
-    const [contentW, contentH] = this.win.getContentSize();
+    const { width: contentW, height: contentH } = this.getSafeContentSize();
     const active = this.getActiveTopTab();
     if (!active) return;
 
@@ -825,14 +1111,13 @@ export class AppController {
         },
       };
       if (!this.win.isDestroyed()) {
-        const [cw, ch] = this.win.getContentSize();
+        const { width: cw, height: ch } = this.getSafeContentSize();
         const computed = computeWorkspaceLayout(cw, ch, ws.layout, ws.ratios, this.broadcastOpen, this.findBarOpen);
         const count = LAYOUT_SLOT_COUNT[ws.layout];
         for (let i = 0; i < count; i++) {
           const id = ws.slotInstanceIds[i];
           if (!id) continue;
-          const v = this.viewPool.get(id);
-          if (v && computed.slots[i]) v.setBounds(computed.slots[i].webRect);
+          if (computed.slots[i]) this.viewPool.setViewBounds(id, computed.slots[i].webRect);
         }
         if (!this.shellView.webContents.isDestroyed()) {
           this.shellView.webContents.send('layout:liveRatios', {
@@ -889,8 +1174,15 @@ export class AppController {
     if (this.win.isDestroyed()) return;
     this.animatedBottomReserve = this.broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT : 0;
     this.animatedFindOffset = this.findBarOpen ? 40 : 0;
-    const [contentW, contentH] = this.win.getContentSize();
-    this.shellView.setBounds({ x: 0, y: 0, width: contentW, height: contentH });
+    const { width: contentW, height: contentH } = this.getSafeContentSize();
+    if (
+      !this.lastShellBounds ||
+      this.lastShellBounds.width !== contentW ||
+      this.lastShellBounds.height !== contentH
+    ) {
+      this.shellView.setBounds({ x: 0, y: 0, width: contentW, height: contentH });
+      this.lastShellBounds = { x: 0, y: 0, width: contentW, height: contentH };
+    }
 
     const active = this.getActiveTopTab();
     const visibleTargets: Array<{ instance: AiInstance; rect: Rect }> = [];
@@ -945,11 +1237,20 @@ export class AppController {
     if (this.toast) {
       const tv = this.ensureToastView();
       const tw = Math.min(680, Math.max(300, contentW - 28));
-      const th = 68;
+      const th = contentW < 620 ? 92 : 76;
       const tx = Math.round((contentW - tw) / 2);
       const bottomOffset = this.broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT + 12 : 16;
       const ty = Math.max(82, contentH - th - bottomOffset);
-      tv.setBounds({ x: tx, y: ty, width: tw, height: th });
+      if (
+        !this.lastToastBounds ||
+        this.lastToastBounds.x !== tx ||
+        this.lastToastBounds.y !== ty ||
+        this.lastToastBounds.width !== tw ||
+        this.lastToastBounds.height !== th
+      ) {
+        tv.setBounds({ x: tx, y: ty, width: tw, height: th });
+        this.lastToastBounds = { x: tx, y: ty, width: tw, height: th };
+      }
       this.win.contentView.addChildView(tv);
     } else if (
       this.toastView &&
@@ -1009,6 +1310,7 @@ export class AppController {
   private handleShortcut(input: Electron.Input, event: Electron.Event): void {
     if (input.type !== 'keyDown') return;
     if (this.hotkeyRecording) return;
+    if (input.isAutoRepeat) return;
 
     const ctrl = input.control || input.meta;
     const shift = input.shift;
@@ -1067,7 +1369,8 @@ export class AppController {
           this.openOverlay({ mode: this.overlay.mode === 'scratchpad' ? 'none' : 'scratchpad' });
           return;
         case 'snip':
-          if (!this.globalSnipRegistered) this.startSnip();
+          // On Wayland, globalShortcut.register() may report true without firing for focused keys; debounce prevents double trigger.
+          if (!this.globalSnipRegistered || this.isWayland) this.startSnip();
           return;
         case 'find':
           this.findBarOpen = !this.findBarOpen;
@@ -1171,13 +1474,26 @@ export class AppController {
         (t): t is WorkspaceTopTab =>
           t.id === opts.assignWorkspaceSlot!.workspaceId && t.kind === 'workspace'
       );
-      if (ws) {
-        ws.slotInstanceIds[opts.assignWorkspaceSlot.slotIndex] = inst.id;
+      const slotIdx = opts.assignWorkspaceSlot.slotIndex;
+      if (ws && Number.isInteger(slotIdx) && slotIdx >= 0 && slotIdx < LAYOUT_SLOT_COUNT[ws.layout]) {
+        ws.slotInstanceIds[slotIdx] = inst.id;
         this.data.activeTopTabId = ws.id;
         this.focusedInstanceId = inst.id;
+        const count = LAYOUT_SLOT_COUNT[ws.layout];
+        this.broadcastTargets = ws.slotInstanceIds
+          .slice(0, count)
+          .filter((x): x is string => Boolean(x));
         this.syncShellAndViews();
         this.pushState();
         this.schedulePersist();
+        if (providerId === 'gemini') {
+          this.showToast(
+            'Gemini requires Google Sign-In, which Google blocks in embedded Electron views.',
+            'warning',
+            'Open in Chrome',
+            'https://gemini.google.com/app'
+          );
+        }
         return inst.id;
       }
     }
@@ -1202,14 +1518,19 @@ export class AppController {
   }
 
   private createWebTab(url: string, title?: string): string {
-    let safeTitle = title || url;
+    const clean = (url || '').trim();
+    if (!isSafeHttpUrl(clean)) {
+      this.showToast('Only http:// and https:// URLs can be opened.', 'warning');
+      return '';
+    }
+    let safeTitle = title || clean;
     try {
-      safeTitle = title || new URL(url).hostname.replace(/^www\./, '');
+      safeTitle = title || new URL(clean).hostname.replace(/^www\./, '');
     } catch {
       // keep raw
     }
     const inst = this.createInstanceRecord('web', {
-      url,
+      url: clean,
       name: safeTitle,
     });
     inst.lastTitle = safeTitle;
@@ -1227,12 +1548,14 @@ export class AppController {
   private activateTopTab(tabId: string): void {
     const tab = this.data.topTabs.find((t) => t.id === tabId);
     if (!tab) return;
+    this.stopTween();
     this.data.activeTopTabId = tab.id;
     if (tab.kind === 'single') {
       const inst = this.findInstance(tab.instanceId);
       if (inst?.hibernated) inst.hibernated = false;
       this.focusedInstanceId = tab.instanceId;
       this.broadcastOpen = false;
+      this.broadcastTargets = [];
     } else {
       const count = LAYOUT_SLOT_COUNT[tab.layout];
       const activeIds = tab.slotInstanceIds.slice(0, count).filter((x): x is string => Boolean(x));
@@ -1253,14 +1576,23 @@ export class AppController {
   private closeTopTab(tabId: string): void {
     const idx = this.data.topTabs.findIndex((t) => t.id === tabId);
     if (idx === -1) return;
+    this.stopTween();
     this.data.topTabs.splice(idx, 1);
     this.cleanupOrphanInstances();
 
     if (this.data.activeTopTabId === tabId) {
       const next = this.data.topTabs[Math.max(0, idx - 1)] || this.data.topTabs[0];
-      this.data.activeTopTabId = next?.id ?? null;
-      this.focusedInstanceId = this.getDefaultFocusedInstance();
-      if (!next || next.kind === 'single') this.broadcastOpen = false;
+      if (next) {
+        this.activateTopTab(next.id);
+        return;
+      }
+      this.data.activeTopTabId = null;
+      this.focusedInstanceId = null;
+      this.broadcastOpen = false;
+      this.broadcastTargets = [];
+    } else {
+      const liveIds = new Set(this.data.instances.map((i) => i.id));
+      this.broadcastTargets = this.broadcastTargets.filter((id) => liveIds.has(id));
     }
     this.syncShellAndViews();
     this.pushState();
@@ -1473,6 +1805,7 @@ export class AppController {
       this.closeOverlay();
       return;
     }
+    this.cancelHelperDispose('overlay');
     this.overlay = payload;
     this.syncShellAndViews();
     this.pushState();
@@ -1487,9 +1820,7 @@ export class AppController {
     }
     this.overlay = { mode: 'none' };
     this.syncShellAndViews();
-    if (this.data.settings.lowEndMode) {
-      this.disposeHelperView('overlay');
-    }
+    this.scheduleHelperDispose('overlay');
     this.pushState();
   }
 
@@ -1523,10 +1854,12 @@ export class AppController {
     this.stopTween();
     this.finishDividerDrag();
 
+    this.cancelHelperDispose('overlay');
     this.activeDrag = { workspaceId: active.id, dividerId };
+    this.usingPointerDrag = false;
     this.overlay = { mode: 'drag-shield', cursor };
     const overlayView = this.ensureOverlayView();
-    const [contentW, contentH] = this.win.getContentSize();
+    const { width: contentW, height: contentH } = this.getSafeContentSize();
     overlayView.setBounds({ x: 0, y: 0, width: contentW, height: contentH });
     this.win.contentView.addChildView(overlayView);
     if (!overlayView.webContents.isDestroyed()) {
@@ -1534,62 +1867,68 @@ export class AppController {
       overlayView.webContents.focus();
     }
 
-    // 60 Hz main-side cursor polling for zero-drop smooth native view resizing
-    this.dragTimer = setInterval(() => {
-      if (!this.activeDrag || this.win.isDestroyed()) {
-        this.finishDividerDrag();
-        return;
-      }
-      const ws = this.data.topTabs.find(
-        (t): t is WorkspaceTopTab =>
-          t.id === this.activeDrag!.workspaceId && t.kind === 'workspace'
-      );
-      if (!ws) {
-        this.finishDividerDrag();
-        return;
-      }
-      const pt = screen.getCursorScreenPoint();
-      const cb = this.win.getContentBounds();
-      const localX = pt.x - cb.x;
-      const localY = pt.y - cb.y;
-
-      ws.ratios = updateRatiosForPointer(
-        ws.ratios,
-        this.activeDrag.dividerId,
-        localX,
-        localY,
-        cb.width,
-        cb.height,
-        this.broadcastOpen,
-        this.findBarOpen
-      );
-
-      // Move AI WebContentsViews directly inside Main (no round-trip IPC echo!)
-      const computed = computeWorkspaceLayout(
-        cb.width,
-        cb.height,
-        ws.layout,
-        ws.ratios,
-        this.broadcastOpen,
-        this.findBarOpen
-      );
-      const count = LAYOUT_SLOT_COUNT[ws.layout];
-      for (let i = 0; i < count; i++) {
-        const id = ws.slotInstanceIds[i];
-        if (!id) continue;
-        const v = this.viewPool.get(id);
-        if (v && computed.slots[i]) {
-          v.setBounds(computed.slots[i].webRect);
+    // On Wayland, screen.getCursorScreenPoint() returns (0,0) and would snap the divider left before pointermove fires;
+    // rely on drag-shield's exact window-local pointermove events on Wayland.
+    if (!this.isWayland) {
+      const pollMs = process.platform === 'linux' ? 33 : 16;
+      this.dragTimer = setInterval(() => {
+        if (!this.activeDrag || this.win.isDestroyed()) {
+          this.finishDividerDrag();
+          return;
         }
-      }
+        if (this.usingPointerDrag) return;
+        const pt = screen.getCursorScreenPoint();
+        const cb = this.win.getContentBounds();
+        this.applyDividerDragAt(pt.x - cb.x, pt.y - cb.y);
+      }, pollMs);
+    }
+  }
 
-      if (!this.shellView.webContents.isDestroyed()) {
-        this.shellView.webContents.send('layout:liveRatios', {
-          workspaceId: ws.id,
-          ratios: ws.ratios,
-        });
+  private applyDividerDragAt(localX: number, localY: number): void {
+    if (!this.activeDrag || this.win.isDestroyed()) return;
+    const ws = this.data.topTabs.find(
+      (t): t is WorkspaceTopTab =>
+        t.id === this.activeDrag!.workspaceId && t.kind === 'workspace'
+    );
+    if (!ws) {
+      this.finishDividerDrag();
+      return;
+    }
+    const { width: cw, height: ch } = this.getSafeContentSize();
+    ws.ratios = updateRatiosForPointer(
+      ws.ratios,
+      this.activeDrag.dividerId,
+      localX,
+      localY,
+      cw,
+      ch,
+      this.broadcastOpen,
+      this.findBarOpen
+    );
+
+    const computed = computeWorkspaceLayout(
+      cw,
+      ch,
+      ws.layout,
+      ws.ratios,
+      this.broadcastOpen,
+      this.findBarOpen
+    );
+    const count = LAYOUT_SLOT_COUNT[ws.layout];
+    for (let i = 0; i < count; i++) {
+      const id = ws.slotInstanceIds[i];
+      if (!id) continue;
+      if (computed.slots[i]) {
+        this.viewPool.setViewBounds(id, computed.slots[i].webRect);
       }
-    }, 16);
+    }
+
+    if (!this.shellView.webContents.isDestroyed()) {
+      this.shellView.webContents.send('layout:liveRatios', {
+        workspaceId: ws.id,
+        ratios: ws.ratios,
+      });
+    }
   }
 
   private finishDividerDrag(): void {
@@ -1597,10 +1936,12 @@ export class AppController {
       clearInterval(this.dragTimer);
       this.dragTimer = null;
     }
+    this.usingPointerDrag = false;
     if (!this.activeDrag && this.overlay.mode !== 'drag-shield') return;
     this.activeDrag = null;
     this.overlay = { mode: 'none' };
     this.syncShellAndViews();
+    this.scheduleHelperDispose('overlay');
     this.pushState();
     this.schedulePersist(200);
   }
@@ -1625,7 +1966,11 @@ export class AppController {
   }
 
   private async startSnip(): Promise<void> {
-    if (this.snipWin && !this.snipWin.isDestroyed()) return;
+    const now = Date.now();
+    if (this.snipInFlight || (this.snipWin && !this.snipWin.isDestroyed())) return;
+    if (now - this.lastSnipTriggerAt < 500) return;
+    this.lastSnipTriggerAt = now;
+    this.snipInFlight = true;
     try {
       // If our overlay modal is covering the window, close it cleanly first
       if (this.overlay.mode !== 'none') {
@@ -1650,6 +1995,7 @@ export class AppController {
         minimizable: false,
         maximizable: false,
         fullscreenable: true,
+        fullscreen: this.isWayland,
         show: false,
         backgroundColor: '#000000',
       });
@@ -1664,7 +2010,18 @@ export class AppController {
         },
       });
       snipWin.contentView.addChildView(snipView);
-      snipView.setBounds({ x: 0, y: 0, width: b.width, height: b.height });
+      const syncSnipBounds = () => {
+        if (snipWin.isDestroyed() || snipView.webContents.isDestroyed()) return;
+        const cb = snipWin.getContentBounds();
+        snipView.setBounds({
+          x: 0,
+          y: 0,
+          width: Math.max(100, Math.round(cb.width)),
+          height: Math.max(100, Math.round(cb.height)),
+        });
+      };
+      syncSnipBounds();
+      snipWin.on('resize', syncSnipBounds);
 
       this.snipWin = snipWin;
       this.snipView = snipView;
@@ -1682,16 +2039,43 @@ export class AppController {
       if (snipWin.isDestroyed()) return;
       snipView.webContents.send('snip:frame', this.snip.getLastFramePayload());
       snipWin.show();
+      if (this.isWayland) {
+        if (!snipWin.isFullScreen()) snipWin.setFullScreen(true);
+      } else if (process.platform === 'linux') {
+        snipWin.setBounds(b);
+      }
+      syncSnipBounds();
       snipWin.focus();
       snipView.webContents.focus();
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       this.closeSnipWindow();
-      this.showToast('Screen capture failed on this display.', 'warning');
+      if (msg === 'SNIP_CANCELLED') {
+        return;
+      }
+      if (msg === 'SNIP_PORTAL_DENIED') {
+        const hint =
+          'Ubuntu Wayland denied the screenshot request. Click Allow when prompted (focus For All first if called from a hotkey).';
+        if (this.win.isVisible() && this.win.isFocused()) {
+          this.showToast(hint, 'warning');
+        } else {
+          this.showOsNotification('For All Screenshot', hint);
+        }
+        return;
+      }
+      this.showToast(
+        this.isCrostini
+          ? 'Crostini sandboxes Linux screen capture. Use ChromeOS Ctrl+Shift+Show Windows, then press Ctrl+V in any AI pane.'
+          : 'Screen capture failed or timed out on this display.',
+        'warning'
+      );
+    } finally {
+      this.snipInFlight = false;
     }
   }
 
   private recordRecentPrompt(text: string): void {
-    const clean = text.trim();
+    const clean = text.trim().slice(0, 2000);
     if (!clean) return;
     this.data.recentPrompts = [
       clean,
@@ -1701,15 +2085,57 @@ export class AppController {
   }
 
   private registerIpc(): void {
-    ipcMain.handle('state:get', () => this.getState());
-    ipcMain.handle('window:getContentSize', () => {
-      const [width, height] = this.win.getContentSize();
-      return { width, height };
-    });
+    ipcMain.handle('state:get', () => this.getState(this.overlay.mode === 'history'));
+    ipcMain.handle('window:getContentSize', () => this.getSafeContentSize());
     ipcMain.handle('window:minimize', () => this.win.minimize());
     ipcMain.handle('window:toggleMaximize', () => {
-      if (this.win.isMaximized()) this.win.unmaximize();
-      else this.win.maximize();
+      const display = screen.getDisplayMatching(this.win.getBounds());
+      const wa = display.workArea;
+      const cur = this.win.getBounds();
+      // Wayland display.workArea ignores GNOME dock/top-bar, so trust native isMaximized() on Wayland.
+      const looksFull = !this.isWayland && cur.width >= wa.width - 20 && cur.height >= wa.height - 20;
+
+      if (this.win.isMaximized() || (!this.isWayland && (this.manualMaximized || looksFull))) {
+        this.manualMaximized = false;
+        this.isMaximized = false;
+        if (this.win.isMaximized()) {
+          this.win.unmaximize();
+        } else if (this.preMaximizeBounds) {
+          this.win.setBounds(this.preMaximizeBounds);
+        } else {
+          this.win.setSize(CHROME.DEFAULT_WINDOW_W, CHROME.DEFAULT_WINDOW_H);
+          this.win.center();
+        }
+        this.scheduleBoundsSync(true);
+        this.pushState();
+      } else {
+        this.preMaximizeBounds = { ...cur };
+        this.manualMaximized = !this.isWayland;
+        this.isMaximized = true;
+        this.win.maximize();
+        // Crostini/Sommelier fallback: if maximize() failed to expand window, force workArea bounds!
+        if (!this.isWayland) {
+          setTimeout(() => {
+            if (this.win.isDestroyed() || !this.manualMaximized) return;
+            const after = this.win.getBounds();
+            if (after.width < wa.width - 24 || after.height < wa.height - 24) {
+              this.win.setBounds(wa);
+            }
+            this.syncShellAndViews();
+            this.sendContentSize();
+            this.pushState();
+          }, 160);
+        }
+        if (process.platform === 'linux') {
+          setTimeout(() => {
+            if (this.win.isDestroyed()) return;
+            this.isMaximized = this.win.isMaximized();
+            this.syncShellAndViews();
+            this.sendContentSize();
+            this.pushState();
+          }, 420);
+        }
+      }
     });
     ipcMain.handle('window:close', () => this.win.close());
 
@@ -1752,13 +2178,20 @@ export class AppController {
         (t): t is WorkspaceTopTab => t.id === wsId && t.kind === 'workspace'
       );
       if (!ws) return;
+      const count = LAYOUT_SLOT_COUNT[ws.layout];
+      if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= count) return;
+      if (instanceId) {
+        const existingAt = ws.slotInstanceIds.slice(0, count).indexOf(instanceId);
+        if (existingAt >= 0 && existingAt !== slotIndex) {
+          ws.slotInstanceIds[existingAt] = ws.slotInstanceIds[slotIndex] ?? null;
+        }
+      }
       ws.slotInstanceIds[slotIndex] = instanceId;
       if (instanceId) {
         const inst = this.findInstance(instanceId);
         if (inst?.hibernated) inst.hibernated = false;
         this.focusedInstanceId = instanceId;
       }
-      const count = LAYOUT_SLOT_COUNT[ws.layout];
       this.broadcastTargets = ws.slotInstanceIds
         .slice(0, count)
         .filter((x): x is string => Boolean(x));
@@ -1771,6 +2204,10 @@ export class AppController {
         (t): t is WorkspaceTopTab => t.id === wsId && t.kind === 'workspace'
       );
       if (!ws) return;
+      const count = LAYOUT_SLOT_COUNT[ws.layout];
+      if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0 || a >= count || b >= count) {
+        return;
+      }
       const tmp = ws.slotInstanceIds[a] ?? null;
       ws.slotInstanceIds[a] = ws.slotInstanceIds[b] ?? null;
       ws.slotInstanceIds[b] = tmp;
@@ -1839,9 +2276,14 @@ export class AppController {
         customPrompts: this.data.customPrompts,
         settings: this.data.settings,
       };
-      fs.writeFileSync(res.filePath, JSON.stringify(payload, null, 2), 'utf-8');
-      this.showToast('Exported workspaces & prompts (no cookies/passwords included).', 'success');
-      return { ok: true, path: res.filePath };
+      try {
+        fs.writeFileSync(res.filePath, JSON.stringify(payload, null, 2), 'utf-8');
+        this.showToast('Exported workspaces & prompts (no cookies/passwords included).', 'success');
+        return { ok: true, path: res.filePath };
+      } catch (err) {
+        this.showToast('Could not export file (permission or disk error).', 'warning');
+        return { ok: false };
+      }
     });
 
     ipcMain.handle('config:import', async () => {
@@ -1854,9 +2296,25 @@ export class AppController {
       try {
         const parsed = JSON.parse(fs.readFileSync(res.filePaths[0], 'utf-8'));
         if (Array.isArray(parsed.presets)) this.data.presets = parsed.presets;
-        if (Array.isArray(parsed.customSites)) this.data.customSites = parsed.customSites;
+        if (Array.isArray(parsed.customSites)) {
+          this.data.customSites = parsed.customSites.filter((s: CustomSite) =>
+            isSafeHttpUrl(String(s?.url || ''))
+          );
+        }
         if (Array.isArray(parsed.customPrompts)) this.data.customPrompts = parsed.customPrompts;
-        if (parsed.settings) this.data.settings = { ...this.data.settings, ...parsed.settings };
+        if (parsed.settings && typeof parsed.settings === 'object') {
+          this.data.settings = {
+            ...this.data.settings,
+            ...parsed.settings,
+            hotkeys: {
+              ...this.data.settings.hotkeys,
+              ...(parsed.settings.hotkeys || {}),
+            },
+          };
+          this.applyThemeBackground();
+          this.syncGlobalHotkeys();
+          this.restartMemoryGuard();
+        }
         this.pushState();
         this.schedulePersist();
         this.showToast('Imported workspaces & prompts.', 'success');
@@ -1867,6 +2325,7 @@ export class AppController {
     });
 
     ipcMain.handle('instance:close', (_e, instanceId: string) => {
+      this.stopTween();
       for (const tab of [...this.data.topTabs]) {
         if (tab.kind === 'single' && tab.instanceId === instanceId) {
           this.data.topTabs = this.data.topTabs.filter((t) => t.id !== tab.id);
@@ -1876,10 +2335,19 @@ export class AppController {
       }
       this.viewPool.disposeView(instanceId);
       this.data.instances = this.data.instances.filter((i) => i.id !== instanceId);
+      this.broadcastTargets = this.broadcastTargets.filter((id) => id !== instanceId);
       if (!this.data.topTabs.some((t) => t.id === this.data.activeTopTabId)) {
-        this.data.activeTopTabId = this.data.topTabs[0]?.id ?? null;
+        const next = this.data.topTabs[0];
+        if (next) {
+          this.activateTopTab(next.id);
+          return;
+        }
+        this.data.activeTopTabId = null;
+        this.focusedInstanceId = null;
+        this.broadcastOpen = false;
+      } else {
+        this.focusedInstanceId = this.getDefaultFocusedInstance();
       }
-      this.focusedInstanceId = this.getDefaultFocusedInstance();
       this.syncShellAndViews();
       this.pushState();
       this.schedulePersist();
@@ -1965,7 +2433,17 @@ export class AppController {
       let target = rawUrl.trim();
       if (!target) return;
       if (!/^https?:\/\//i.test(target)) {
-        target = target.includes('.') ? `https://${target}` : `https://duckduckgo.com/?q=${encodeURIComponent(target)}`;
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^localhost:\d+/i.test(target)) {
+          this.showToast('Only http:// and https:// URLs are allowed.', 'warning');
+          return;
+        }
+        target = target.includes('.') || /^localhost(:\d+)?(\/|$)/i.test(target)
+          ? `https://${target}`
+          : `https://duckduckgo.com/?q=${encodeURIComponent(target)}`;
+      }
+      if (!isSafeHttpUrl(target)) {
+        this.showToast('Invalid URL.', 'warning');
+        return;
       }
       inst.hibernated = false;
       inst.url = target;
@@ -1998,7 +2476,9 @@ export class AppController {
       );
     });
     ipcMain.handle('external:system', (_e, url: string) => {
-      shell.openExternal(url);
+      if (isSafeHttpUrl(url)) {
+        shell.openExternal(url.trim()).catch(() => {});
+      }
     });
     ipcMain.handle('instance:dismissGoogleNotice', (_e, instanceId: string) => {
       const inst = this.findInstance(instanceId);
@@ -2011,13 +2491,20 @@ export class AppController {
       if (this.toastTimer) clearTimeout(this.toastTimer);
       this.toast = null;
       this.syncShellAndViews();
-      if (this.data.settings.lowEndMode) this.disposeHelperView('toast');
+      this.scheduleHelperDispose('toast');
       this.pushState();
     });
 
     ipcMain.on('layout:dragStart', (_e, dividerId: DividerId, cursor: string) =>
       this.startDividerDrag(dividerId, cursor)
     );
+    ipcMain.on('layout:dragMove', (_e, localX: number, localY: number) => {
+      if (!this.activeDrag) return;
+      if (typeof localX === 'number' && typeof localY === 'number' && Number.isFinite(localX) && Number.isFinite(localY)) {
+        this.usingPointerDrag = true;
+        this.applyDividerDragAt(localX, localY);
+      }
+    });
     ipcMain.on('layout:dragEnd', () => this.finishDividerDrag());
     ipcMain.handle('layout:resetDivider', (_e, wsId: string, dividerId: DividerId) => {
       const ws = this.data.topTabs.find(
@@ -2049,7 +2536,7 @@ export class AppController {
         if (v) {
           v.webContents.focus();
           setTimeout(() => {
-            if (!v.webContents.isDestroyed()) v.webContents.paste();
+            if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) v.webContents.paste();
           }, 40);
           return;
         }
@@ -2059,22 +2546,33 @@ export class AppController {
     ipcMain.handle('prompt:broadcastPaste', async (_e, text: string, targetIds: string[]) => {
       clipboard.writeText(text);
       this.recordRecentPrompt(text);
+      const visible = this.getVisibleInstanceIds();
+      const eligible = targetIds.filter((id) => {
+        if (!visible.has(id)) return false;
+        const inst = this.findInstance(id);
+        return Boolean(inst && !inst.hibernated);
+      });
       let pastedCount = 0;
-      for (const id of targetIds) {
+      for (const id of eligible) {
+        if (this.win.isDestroyed()) break;
         const v = this.viewPool.get(id);
-        if (!v) continue;
+        if (!v || v.webContents.isDestroyed()) continue;
         v.webContents.focus();
         await new Promise((r) => setTimeout(r, 70));
-        if (!v.webContents.isDestroyed()) {
+        if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
           v.webContents.paste();
           pastedCount++;
         }
         await new Promise((r) => setTimeout(r, 50));
       }
-      this.showToast(
-        `Copied & pasted into ${pastedCount} pane${pastedCount === 1 ? '' : 's'} (click Send in each AI).`,
-        'success'
-      );
+      if (pastedCount === 0) {
+        this.showToast('Copied prompt! Select at least one active pane to broadcast.', 'warning');
+      } else {
+        this.showToast(
+          `Copied & pasted into ${pastedCount} pane${pastedCount === 1 ? '' : 's'} (click Send in each AI).`,
+          'success'
+        );
+      }
       return { pastedCount };
     });
     ipcMain.on('hotkeys:recording', (_e, active: boolean) => {
@@ -2088,11 +2586,24 @@ export class AppController {
       this.recordRecentPrompt(metaPrompt);
       this.closeOverlay();
 
+      if (providerId === 'gemini') {
+        this.showToast(
+          'Optimizer prompt copied! Gemini requires Chrome for Google Sign-In — press Ctrl+V once open.',
+          'warning',
+          'Open in Chrome',
+          'https://gemini.google.com/app'
+        );
+        return;
+      }
+
       let target = this.data.instances.find((i) => i.providerId === providerId);
+      let needsLoad = false;
       if (!target) {
         const createdId = this.createAiTab(providerId);
         target = this.findInstance(createdId);
+        needsLoad = true;
       } else {
+        if (target.hibernated) needsLoad = true;
         target.hibernated = false;
         // Focus inside current workspace if already visible there, else activate its single tab
         const visible = this.getVisibleInstanceIds();
@@ -2106,9 +2617,16 @@ export class AppController {
       }
 
       if (target) {
+        if (needsLoad) {
+          this.showToast(
+            `Opened ${target.name} & copied prompt — press Ctrl+V once the page finishes loading.`,
+            'info'
+          );
+          return;
+        }
         const v = this.viewPool.ensureView(target);
         setTimeout(() => {
-          if (!v.webContents.isDestroyed()) {
+          if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
             v.webContents.focus();
             v.webContents.paste();
           }
@@ -2149,8 +2667,11 @@ export class AppController {
     });
     ipcMain.handle('snip:commit', async (_e, crop: Rect, action: 'copy' | 'paste' | 'save', annotatedDataUrl?: string) => {
       if (action === 'save') {
-        const parentForDialog = this.snipWin && !this.snipWin.isDestroyed() ? this.snipWin : this.win;
-        const saved = await this.snip.saveCropToFile(parentForDialog, crop, annotatedDataUrl);
+        if (this.snipWin && !this.snipWin.isDestroyed()) {
+          if (this.snipWin.isFullScreen()) this.snipWin.setFullScreen(false);
+          this.snipWin.hide();
+        }
+        const saved = await this.snip.saveCropToFile(this.win, crop, annotatedDataUrl);
         if (saved.ok) {
           const img = this.snip.copyCropToClipboard(crop, annotatedDataUrl);
           if (img) this.saveSnipToHistory(img);
@@ -2182,11 +2703,11 @@ export class AppController {
           const v = this.viewPool.get(this.focusedInstanceId);
           if (v) {
             setTimeout(() => {
-              if (!v.webContents.isDestroyed()) {
+              if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
                 v.webContents.focus();
                 v.webContents.paste();
               }
-            }, 90);
+            }, process.platform === 'linux' ? 180 : 90);
             this.showToast('Screenshot pasted into active pane & saved to History.', 'success');
             return { ok: true };
           }
@@ -2210,6 +2731,9 @@ export class AppController {
     ipcMain.handle('history:pasteSnip', (_e, id: string, pasteNow = true) => {
       const item = this.data.snipHistory.find((s) => s.id === id);
       if (!item || !fs.existsSync(item.filePath)) {
+        this.data.snipHistory = this.data.snipHistory.filter((s) => s.id !== id);
+        this.pushState();
+        this.schedulePersist();
         this.showToast('Saved screenshot file was removed.', 'warning');
         return;
       }
@@ -2225,7 +2749,7 @@ export class AppController {
         const v = this.viewPool.get(this.focusedInstanceId);
         if (v) {
           setTimeout(() => {
-            if (!v.webContents.isDestroyed()) {
+            if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
               v.webContents.focus();
               v.webContents.paste();
             }
@@ -2245,9 +2769,14 @@ export class AppController {
         filters: [{ name: 'PNG Image', extensions: ['png'] }],
       });
       if (res.canceled || !res.filePath) return { ok: false };
-      fs.copyFileSync(item.filePath, res.filePath);
-      this.showToast('Screenshot exported.', 'success');
-      return { ok: true, path: res.filePath };
+      try {
+        fs.copyFileSync(item.filePath, res.filePath);
+        this.showToast('Screenshot exported.', 'success');
+        return { ok: true, path: res.filePath };
+      } catch {
+        this.showToast('Could not save screenshot (permission or disk error).', 'warning');
+        return { ok: false };
+      }
     });
     ipcMain.handle('history:deleteSnip', (_e, id: string) => {
       const item = this.data.snipHistory.find((s) => s.id === id);
@@ -2328,10 +2857,23 @@ export class AppController {
       this.recordRecentPrompt(compiled);
       this.closeOverlay();
 
+      if (providerId === 'gemini') {
+        this.showToast(
+          `Synthesis prompt copied (${cards.length} excerpts)! Open Gemini in Chrome and press Ctrl+V.`,
+          'warning',
+          'Open in Chrome',
+          'https://gemini.google.com/app'
+        );
+        return;
+      }
+
       let target = this.data.instances.find((i) => i.providerId === providerId);
+      let needsLoad = false;
       if (!target) {
         target = this.findInstance(this.createAiTab(providerId));
+        needsLoad = true;
       } else {
+        if (target.hibernated) needsLoad = true;
         target.hibernated = false;
         if (!this.getVisibleInstanceIds().has(target.id)) {
           this.promoteInstanceToSingle(target.id);
@@ -2339,9 +2881,17 @@ export class AppController {
       }
       if (target) {
         this.focusedInstanceId = target.id;
+        if (needsLoad) {
+          this.pushState();
+          this.showToast(
+            `Opened ${target.name} & copied synthesis (${cards.length} excerpts) — press Ctrl+V once loaded.`,
+            'info'
+          );
+          return;
+        }
         const v = this.viewPool.ensureView(target);
         setTimeout(() => {
-          if (!v.webContents.isDestroyed()) {
+          if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
             v.webContents.focus();
             v.webContents.paste();
           }
@@ -2355,7 +2905,18 @@ export class AppController {
 
     ipcMain.handle('site:save', (_e, site: Omit<CustomSite, 'id' | 'category'> & { id?: string }) => {
       let cleanUrl = site.url.trim();
-      if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
+      if (!cleanUrl) return;
+      if (!/^https?:\/\//i.test(cleanUrl)) {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(cleanUrl)) {
+          this.showToast('Custom site must use http:// or https://.', 'warning');
+          return;
+        }
+        cleanUrl = `https://${cleanUrl}`;
+      }
+      if (!isSafeHttpUrl(cleanUrl)) {
+        this.showToast('Invalid custom website URL.', 'warning');
+        return;
+      }
       if (site.id) {
         const idx = this.data.customSites.findIndex((s) => s.id === site.id);
         if (idx >= 0) {
@@ -2388,6 +2949,9 @@ export class AppController {
       };
       // Low-end PC optimization mode automatically disables animations & trims idle memory
       const turningLowEndOn = patch.lowEndMode === true && !this.data.settings.lowEndMode;
+      if (typeof next.hibernateAfterMinutes !== 'number' || !Number.isFinite(next.hibernateAfterMinutes) || next.hibernateAfterMinutes < 0) {
+        next.hibernateAfterMinutes = 30;
+      }
       if (turningLowEndOn) {
         next.animations = false;
         if (!next.hibernateAfterMinutes || next.hibernateAfterMinutes > 5) {
@@ -2425,6 +2989,101 @@ export class AppController {
       this.store.saveNow(this.data);
       app.relaunch();
       app.exit(0);
+    });
+
+    // Local coding agents (Antigravity IDE, agy --hub web UI, Codex CLI)
+    ipcMain.handle('tools:status', () => this.localTools.getStatus());
+
+    ipcMain.handle('tools:launchAntigravityIde', async (_e, chooseFolder?: boolean) => {
+      let folderPath: string | undefined;
+      if (chooseFolder) {
+        const res = await dialog.showOpenDialog(this.win, {
+          title: 'Open Folder in Antigravity IDE',
+          properties: ['openDirectory'],
+        });
+        if (res.canceled || !res.filePaths[0]) return { ok: false };
+        folderPath = res.filePaths[0];
+      }
+      const out = this.localTools.launchAntigravityIde(folderPath);
+      if (out.ok) {
+        this.showToast(
+          folderPath ? `Opening "${path.basename(folderPath)}" in Antigravity IDE...` : 'Launching Antigravity IDE...',
+          'success'
+        );
+      } else {
+        this.showToast(out.error || 'Could not launch Antigravity IDE.', 'warning');
+      }
+      return out;
+    });
+
+    ipcMain.handle(
+      'tools:startAntigravityHub',
+      async (_e, opts?: { chooseFolder?: boolean; openTab?: boolean }) => {
+        let folderPath: string | undefined;
+        if (opts?.chooseFolder) {
+          const res = await dialog.showOpenDialog(this.win, {
+            title: 'Select Workspace Folder for Antigravity Hub (agy --hub)',
+            properties: ['openDirectory'],
+          });
+          if (res.canceled || !res.filePaths[0]) return { ok: false };
+          folderPath = res.filePaths[0];
+        }
+        const out = await this.localTools.startAntigravityHub(folderPath);
+        if (out.ok && out.url) {
+          if (opts?.openTab !== false) {
+            const existing = this.data.instances.find((i) => i.providerId === 'antigravity');
+            if (existing) {
+              existing.hibernated = false;
+              existing.url = out.url;
+              const existingTab = this.data.topTabs.find(
+                (t) => t.kind === 'single' && t.instanceId === existing.id
+              );
+              if (existingTab) {
+                this.activateTopTab(existingTab.id);
+              } else {
+                this.promoteInstanceToSingle(existing.id);
+              }
+              const view = this.viewPool.get(existing.id);
+              if (view && view.webContents.getURL() !== out.url) {
+                view.webContents.loadURL(out.url).catch(() => {});
+              }
+            } else {
+              this.createAiTab('antigravity', { url: out.url, name: 'Antigravity' });
+            }
+          }
+          this.showToast(`Connected to Antigravity Hub (${ANTIGRAVITY_HUB_URL}).`, 'success');
+        } else if (out.error) {
+          this.showToast(out.error, 'warning');
+        }
+        return out;
+      }
+    );
+
+    ipcMain.handle('tools:stopAntigravityHub', () => {
+      this.localTools.stopAntigravityHub();
+      this.showToast('Stopped Antigravity Hub server.', 'info');
+    });
+
+    ipcMain.handle('tools:launchCodexCli', async (_e, chooseFolder?: boolean) => {
+      let folderPath: string | undefined;
+      if (chooseFolder) {
+        const res = await dialog.showOpenDialog(this.win, {
+          title: 'Select Project Folder for Codex CLI',
+          properties: ['openDirectory'],
+        });
+        if (res.canceled || !res.filePaths[0]) return { ok: false };
+        folderPath = res.filePaths[0];
+      }
+      const out = this.localTools.launchCodexCli(folderPath);
+      if (out.ok) {
+        this.showToast(
+          folderPath ? `Opened Codex CLI in "${path.basename(folderPath)}".` : 'Opened Codex CLI in terminal.',
+          'success'
+        );
+      } else {
+        this.showToast(out.error || 'Could not open Codex CLI.', 'warning');
+      }
+      return out;
     });
   }
 }
