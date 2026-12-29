@@ -20,7 +20,7 @@
 ## What's New in `v1.1.1`
 
 - **Browser-Style Zoom (`Ctrl + Scroll Wheel` & `Ctrl + +/−/0`)** — Zoom in and out smoothly inside **single-tab mode** (no extra buttons cluttering the toolbar!) and any split pane using **`Ctrl + Scroll Wheel`** or **`Ctrl + +` / `Ctrl + -` / `Ctrl + 0`**. Zoom levels (`50%–200%`) persist per tab across restarts and show a brief transient percentage readout in single-tab mode.
-- **Native Windows + Linux Release Builds** — GitHub Actions now builds and attaches **both** Windows (`For-All-Setup-2.0.0.exe`) and Linux (`.deb`, `.AppImage`, `.tar.gz`, `install-linux.sh`) installers automatically from the same cross-platform codebase on every `v*` tag.
+- **Native Windows + Linux Release Builds** — GitHub Actions now builds and attaches **both** Windows (`For-All-Setup-1.1.1.exe`) and Linux (`.deb`, `.AppImage`, `.tar.gz`, `install-linux.sh`) installers automatically from the same cross-platform codebase on every `v*` tag.
 - **Everything from `v1.1.0`** — Ubuntu/Linux Wayland support, **Duck.ai**, **OpenAI Codex** (Web + CLI), **Google Antigravity** (embedded `agy --hub` + IDE launcher), rebuilt PSS/Private **RAM optimization** with live `MB` pill feedback, Wayland portal screen capture, dark/light native scrollbars, and Snap/Flatpak browser detection.
 
 ---
@@ -136,10 +136,10 @@ When `agy` is installed, clicking **Start &amp; Open** launches `agy --hub`, cap
 
 ### Linux (Ubuntu 24.04 / 26.04, Debian, Fedora &amp; ChromeOS Flex Crostini)
 
-Download **`For-All-2.0.0-linux-x64.tar.gz`** and **`install-linux.sh`** from [**GitHub Releases**](../../releases/latest) (or install the `.deb` / `.AppImage` asset when attached):
+Download **`For-All-1.1.1-linux-x64.tar.gz`** and **`install-linux.sh`** from [**GitHub Releases**](../../releases/latest) (or install the `.deb` / `.AppImage` asset when attached):
 
 ```bash
-bash install-linux.sh For-All-2.0.0-linux-x64.tar.gz
+bash install-linux.sh For-All-1.1.1-linux-x64.tar.gz
 ```
 
 This installs **For All** cleanly into `~/.local/opt/for-all/`, registers `~/.local/bin/for-all`, installs 16–256 px icons, and adds the **For All** entry to your app menu. Existing data under `~/.config/for-all-electron/` is preserved across updates.
@@ -158,8 +158,8 @@ for-all --software   # Force CPU software rendering if graphics flicker
 
 ### Windows (x64)
 
-Download **`For-All-Setup-2.0.0.exe`** from [**GitHub Releases**](../../releases/latest) *(or build fresh from source with `npm run dist:win`)*:
-1. Run `For-All-Setup-2.0.0.exe`. *(If Windows SmartScreen appears for an unsigned build, click **More info → Run anyway**.)*
+Download **`For-All-Setup-1.1.1.exe`** from [**GitHub Releases**](../../releases/latest) *(or build fresh from source with `npm run dist:win`)*:
+1. Run `For-All-Setup-1.1.1.exe`. *(If Windows SmartScreen appears for an unsigned build, click **More info → Run anyway**.)*
 2. Choose your install directory and shortcuts (**Desktop** &amp; **Start Menu**).
 3. Launch **For All** — existing data under `%APPDATA%\for-all-electron\` is preserved across updates and uninstalls.
 

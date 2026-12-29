@@ -15,7 +15,7 @@ if [ -z "$TAR_FILE" ]; then
 fi
 
 if [ -z "$TAR_FILE" ] || [ ! -f "$TAR_FILE" ]; then
-  echo "Usage: bash install-linux.sh path/to/For-All-2.0.0-linux-x64.tar.gz"
+  echo "Usage: bash install-linux.sh path/to/For-All-1.1.1-linux-x64.tar.gz"
   exit 1
 fi
 
