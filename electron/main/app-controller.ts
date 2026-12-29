@@ -298,6 +298,9 @@ export class AppController {
         this.showToast(msg, 'warning', 'Open in Chrome', url || inst.url);
         this.pushState();
       },
+      onZoomStep: (id, direction) => {
+        this.runNavAction(id, direction === 'in' ? 'zoomIn' : 'zoomOut');
+      },
       onBeforeInputEvent: (input, event) => {
         this.handleShortcut(input, event);
       },
@@ -1401,7 +1404,16 @@ export class AppController {
     }
 
     if (!ctrl) return;
-    if (key === 'tab') {
+    if (key === '=' || key === '+') {
+      event.preventDefault();
+      if (this.focusedInstanceId) this.runNavAction(this.focusedInstanceId, 'zoomIn');
+    } else if (key === '-' || key === '_') {
+      event.preventDefault();
+      if (this.focusedInstanceId) this.runNavAction(this.focusedInstanceId, 'zoomOut');
+    } else if (key === '0' && !shift) {
+      event.preventDefault();
+      if (this.focusedInstanceId) this.runNavAction(this.focusedInstanceId, 'zoomReset');
+    } else if (key === 'tab') {
       event.preventDefault();
       this.cycleTabs(shift ? -1 : 1);
     } else if (!shift && /^[1-9]$/.test(key)) {
@@ -1779,15 +1791,22 @@ export class AppController {
         wc.loadURL(provider?.webUrl || inst.url).catch(() => {});
         break;
       }
-      case 'zoomIn':
-        inst.zoomFactor = Math.min(2, Math.round((inst.zoomFactor + 0.1) * 10) / 10);
+      case 'zoomIn': {
+        const next = Math.min(2, Math.round(((inst.zoomFactor || 1) + 0.1) * 10) / 10);
+        if (next === inst.zoomFactor) return;
+        inst.zoomFactor = next;
         wc.setZoomFactor(inst.zoomFactor);
         break;
-      case 'zoomOut':
-        inst.zoomFactor = Math.max(0.5, Math.round((inst.zoomFactor - 0.1) * 10) / 10);
+      }
+      case 'zoomOut': {
+        const next = Math.max(0.5, Math.round(((inst.zoomFactor || 1) - 0.1) * 10) / 10);
+        if (next === inst.zoomFactor) return;
+        inst.zoomFactor = next;
         wc.setZoomFactor(inst.zoomFactor);
         break;
+      }
       case 'zoomReset':
+        if (inst.zoomFactor === 1) return;
         inst.zoomFactor = 1;
         wc.setZoomFactor(1);
         break;

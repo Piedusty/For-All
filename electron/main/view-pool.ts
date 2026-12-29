@@ -7,6 +7,7 @@ export interface ViewPoolCallbacks {
   onInstanceFocused: (instanceId: string) => void;
   onOpenExternalLinkInTab: (url: string) => void;
   onGoogleBlocked: (instanceId: string, url: string) => void;
+  onZoomStep: (instanceId: string, direction: 'in' | 'out') => void;
   onBeforeInputEvent: (input: Electron.Input, event: Electron.Event) => void;
   getOpenExternalInTab: () => boolean;
 }
@@ -111,6 +112,15 @@ export class ViewPool {
       emitNavState();
     });
 
+    // Re-apply persisted zoom after navigation finishes (Chromium resets unset hosts to 1.0 on first load)
+    wc.on('did-finish-load', () => {
+      if (wc.isDestroyed()) return;
+      const target = inst.zoomFactor || 1;
+      if (Math.abs(wc.getZoomFactor() - target) > 0.01) {
+        wc.setZoomFactor(target);
+      }
+    });
+
     wc.on('did-navigate', (_e, url) => {
       emitNavState();
       if (this.sessions.isGoogleAccountsUrl(url)) {
@@ -151,6 +161,21 @@ export class ViewPool {
 
     wc.on('before-input-event', (event, input) => {
       this.callbacks.onBeforeInputEvent(input, event);
+    });
+
+    // Browser-style Ctrl/Cmd + Scroll Wheel zoom (works in single-tab & split modes).
+    // In Electron 43, Chromium emits `zoom-changed` twice within ~1ms per discrete wheel notch;
+    // preventDefault() keeps Chromium synced with inst.zoomFactor and the 45ms guard avoids double-stepping.
+    let lastWheelZoomAt = 0;
+    let lastWheelZoomDir: 'in' | 'out' | '' = '';
+
+    wc.on('zoom-changed', (event, zoomDirection) => {
+      event.preventDefault();
+      const now = Date.now();
+      if (zoomDirection === lastWheelZoomDir && now - lastWheelZoomAt < 45) return;
+      lastWheelZoomAt = now;
+      lastWheelZoomDir = zoomDirection;
+      this.callbacks.onZoomStep(inst.id, zoomDirection);
     });
 
     // Keep navigation inside the app; handle auth popups safely in shared partition

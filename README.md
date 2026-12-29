@@ -17,15 +17,11 @@
 
 ---
 
-## What's New in `v1.1.0`
+## What's New in `v1.1.1`
 
-- **First-Class Ubuntu / Linux Wayland Support** — Auto-selects native Wayland on Wayland desktops (Ubuntu 24.04 / 26.04 GNOME) to eliminate XWayland GPU crashes and fix maximize/restore bounds, with `--wayland`, `--x11`, and `--software` launcher flags and ChromeOS Flex Crostini compatibility preserved.
-- **Duck.ai Built In** — Added **Duck.ai** (`https://duck.ai/`) to the AI provider list and starter tabs (hibernated by default) for free anonymous chat with GPT, Claude, Mistral, and open models.
-- **OpenAI Codex Integration** — Added **Codex Web** (`https://chatgpt.com/codex/`) as a persistent AI tab plus local **`codex` CLI** detection and one-click terminal launching (`ptyxis`, `gnome-terminal`, `konsole`, `x-terminal-emulator`, Windows `cmd`, macOS `Terminal`).
-- **Google Antigravity & Antigravity IDE Integration** — Detects your installed **Antigravity IDE** (`Launch` / `Open Folder…`) and connects to **Antigravity CLI Web UI (`agy --hub`)** directly inside a **For All** tab, automatically capturing the local `#t=` sign-in token URL and shutting down app-managed hubs on exit.
-- **Rebuilt RAM Optimization & Live `MB` Pill Feedback** — Measures honest proportional memory (**PSS** via `/proc/<pid>/smaps_rollup` on Linux, Private Bytes on Windows), sweeps hidden/orphaned views, clears `defaultSession` + HTTP + V8 bytecode caches, waits for renderer PIDs to exit before re-measuring, and flashes **`Optimizing…` → `−XX MB` / `Cleaned`** right on the toolbar `MB` pill.
-- **Wayland Screen Capture & UI Polish** — Uses `org.freedesktop.portal.Screenshot` first on Linux Wayland with `desktopCapturer` fallback, fixes divider snap-to-left on Wayland drag start, enables dark/light native scrollbars via `color-scheme`, and detects Snap/Flatpak browsers (Brave, Chrome, Chromium) automatically.
-- **Cross-Platform Installer Polish** — `install-linux.sh` skips `sudo apt-get` when runtime libraries (including Ubuntu `t64` packages) are already present, clears `ELECTRON_RUN_AS_NODE` in the launcher, installs all 5 icon sizes, and validates the `.desktop` entry.
+- **Browser-Style Zoom (`Ctrl + Scroll Wheel` & `Ctrl + +/−/0`)** — Zoom in and out smoothly inside **single-tab mode** (no extra buttons cluttering the toolbar!) and any split pane using **`Ctrl + Scroll Wheel`** or **`Ctrl + +` / `Ctrl + -` / `Ctrl + 0`**. Zoom levels (`50%–200%`) persist per tab across restarts and show a brief transient percentage readout in single-tab mode.
+- **Native Windows + Linux Release Builds** — GitHub Actions now builds and attaches **both** Windows (`For-All-Setup-2.0.0.exe`) and Linux (`.deb`, `.AppImage`, `.tar.gz`, `install-linux.sh`) installers automatically from the same cross-platform codebase on every `v*` tag.
+- **Everything from `v1.1.0`** — Ubuntu/Linux Wayland support, **Duck.ai**, **OpenAI Codex** (Web + CLI), **Google Antigravity** (embedded `agy --hub` + IDE launcher), rebuilt PSS/Private **RAM optimization** with live `MB` pill feedback, Wayland portal screen capture, dark/light native scrollbars, and Snap/Flatpak browser detection.
 
 ---
 
@@ -189,6 +185,7 @@ Every shortcut can be customized in **Settings → Hotkeys**.
 | Prompt Library | `Ctrl+Shift+P` | Single / Dual / Triple / Quad | `Ctrl+Shift+1..4` |
 | Clip &amp; Snip History | `Ctrl+Shift+H` | New Tab / Close Tab | `Ctrl+T` / `Ctrl+W` |
 | Cross-AI Scratchpad | `Ctrl+Shift+N` | Switch Tabs | `Ctrl+Tab` / `Ctrl+1..9` |
+| Zoom In / Out / Reset | `Ctrl+Scroll` or `Ctrl++` / `Ctrl+-` / `Ctrl+0` | | |
 
 ---
 

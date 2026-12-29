@@ -49,7 +49,10 @@ export const ShellApp: React.FC = () => {
   const [brokenFavicons, setBrokenFavicons] = useState<Record<string, boolean>>({});
   const [optimizingMem, setOptimizingMem] = useState(false);
   const [memFlashText, setMemFlashText] = useState<string | null>(null);
+  const [zoomFlashPct, setZoomFlashPct] = useState<number | null>(null);
   const memFlashTimerRef = useRef<number | null>(null);
+  const zoomFlashTimerRef = useRef<number | null>(null);
+  const prevZoomRef = useRef<{ id: string; factor: number; kind: string } | null>(null);
   const findRef = useRef<HTMLInputElement>(null);
   const skipRenameBlurRef = useRef(false);
 
@@ -132,6 +135,37 @@ export const ShellApp: React.FC = () => {
       setUrlDraft(focusedInst.url);
     }
   }, [focusedInst?.url, focusedInst?.id, urlFocused]);
+
+  useEffect(() => {
+    if (!focusedInst) {
+      prevZoomRef.current = null;
+      return;
+    }
+    const factor = focusedInst.zoomFactor || 1;
+    const kind = activeTab?.kind || '';
+    const prev = prevZoomRef.current;
+    prevZoomRef.current = { id: focusedInst.id, factor, kind };
+    if (
+      kind === 'single' &&
+      prev &&
+      prev.kind === 'single' &&
+      prev.id === focusedInst.id &&
+      prev.factor !== factor
+    ) {
+      setZoomFlashPct(Math.round(factor * 100));
+      if (zoomFlashTimerRef.current) window.clearTimeout(zoomFlashTimerRef.current);
+      zoomFlashTimerRef.current = window.setTimeout(() => {
+        setZoomFlashPct(null);
+        zoomFlashTimerRef.current = null;
+      }, 1500);
+    }
+  }, [focusedInst?.id, focusedInst?.zoomFactor, activeTab?.kind]);
+
+  useEffect(() => {
+    return () => {
+      if (zoomFlashTimerRef.current) window.clearTimeout(zoomFlashTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (state?.findBarOpen) {
@@ -657,6 +691,11 @@ export const ShellApp: React.FC = () => {
           >
             <IconCommand />
           </button>
+          {activeTab?.kind === 'single' && zoomFlashPct !== null && (
+            <span className="zoom-flash-pill" aria-live="polite">
+              {zoomFlashPct}%
+            </span>
+          )}
           {state.settings.showMemoryPill && state.memory.totalAppMb > 0 && (
             <button
               type="button"
