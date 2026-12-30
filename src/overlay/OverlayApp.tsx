@@ -735,6 +735,7 @@ const CommandPaletteModal: React.FC<{ state: AppState }> = ({ state }) => {
       { id: 'mode-tcol', label: 'Open Triple Tile (3 Columns)', meta: state.settings.hotkeys.modeTriple, run: () => window.forAll.switchModeQuick('triple-cols') },
       { id: 'mode-tmain', label: 'Open Triple Tile (Main + 2 Stacked)', meta: 'Layout', run: () => window.forAll.switchModeQuick('triple-main-right') },
       { id: 'mode-quad', label: 'Open Quad Tile Split (2×2)', meta: state.settings.hotkeys.modeQuad, run: () => window.forAll.switchModeQuick('quad') },
+      { id: 'act-tabbar', label: state.tabBarCollapsed ? 'Show Upper Tab Bar' : 'Hide Upper Tab Bar', meta: 'Layout', run: () => window.forAll.toggleTabBar() },
       { id: 'act-lowend', label: `${state.settings.lowEndMode ? 'Disable' : 'Enable'} Low-End PC Optimization Mode`, meta: 'Performance', run: () => window.forAll.updateSettings({ lowEndMode: !state.settings.lowEndMode }) },
       { id: 'act-anim', label: `${state.settings.animations ? 'Disable' : 'Enable'} Fluid Animations`, meta: 'Performance', run: () => window.forAll.updateSettings({ animations: !state.settings.animations }) },
       { id: 'act-hib', label: 'Hibernate Background Tabs (Free RAM)', meta: `${state.memory.totalAppMb} MB`, run: () => window.forAll.hibernateHiddenInstances() },
@@ -2139,7 +2140,14 @@ const SnipOverlay: React.FC<{ dataUrl: string }> = ({ dataUrl }) => {
             height: rect.height,
           }}
         >
-          <span className="snip-dim-badge">
+          <span
+            className="snip-dim-badge"
+            style={{
+              top: rect.y < 28 ? 6 : -24,
+              left: rect.x + 96 > window.innerWidth ? 'auto' : rect.y < 28 ? 6 : 0,
+              right: rect.x + 96 > window.innerWidth ? (rect.y < 28 ? 6 : 0) : 'auto',
+            }}
+          >
             {Math.round(rect.width)} × {Math.round(rect.height)}
           </span>
         </div>
@@ -2148,8 +2156,13 @@ const SnipOverlay: React.FC<{ dataUrl: string }> = ({ dataUrl }) => {
         <div
           className="snip-toolbar"
           style={{
-            left: Math.max(12, Math.min(window.innerWidth - 320, rect.x + rect.width - 280)),
-            top: Math.min(window.innerHeight - 52, rect.y + rect.height + 10),
+            left: Math.max(12, Math.min(window.innerWidth - 360, rect.x + rect.width - 340)),
+            top:
+              rect.y + rect.height + 54 <= window.innerHeight - 12
+                ? rect.y + rect.height + 10
+                : rect.y - 54 >= 12
+                  ? rect.y - 54
+                  : Math.max(12, window.innerHeight - 54),
           }}
         >
           <button className="ov-btn primary" onClick={() => window.forAll.commitSnip(rect, 'paste')}>

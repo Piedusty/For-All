@@ -72,6 +72,18 @@ function isSafeHttpUrl(rawUrl: string): boolean {
   }
 }
 
+/**
+ * Strip Electron / app-name tokens from the default Chromium UA string so web
+ * apps like Gemini don't stall on streaming responses after seeing "Electron/".
+ */
+export function buildCleanUserAgent(rawUa: string): string {
+  return rawUa
+    .replace(/\s*ForAll\/[^\s]+/gi, '')
+    .replace(/\s*Electron\/[^\s]+/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function findChromeExecutable(): string | null {
   const candidates =
     process.platform === 'win32'
@@ -143,6 +155,11 @@ export class SessionRegistry {
     const ses = session.fromPartition(partition);
     if (this.configured.has(partition)) return ses;
     this.configured.add(partition);
+
+    const cleanUa = buildCleanUserAgent(ses.getUserAgent());
+    if (cleanUa) {
+      ses.setUserAgent(cleanUa);
+    }
 
     ses.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(ALLOWED_PERMISSIONS.has(permission));

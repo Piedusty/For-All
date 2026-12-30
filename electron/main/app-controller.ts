@@ -28,6 +28,7 @@ import {
 import {
   cloneDefaultRatios,
   computeWorkspaceLayout,
+  getChromeTopHeight,
   getSingleViewportRect,
   resetDividerRatio,
   updateRatiosForPointer,
@@ -109,6 +110,7 @@ export class AppController {
   private broadcastOpen = false;
   private broadcastTargets: string[] = [];
   private findBarOpen = false;
+  private tabBarCollapsed = false;
   private optimizeInFlight = false;
   private isMaximized = false;
   private hotkeyRecording = false;
@@ -139,6 +141,7 @@ export class AppController {
   private hibernateCheckTimer: NodeJS.Timeout | null = null;
   private animatedBottomReserve = 0;
   private animatedFindOffset = 0;
+  private animatedTopOffset: number = CHROME.TAB_BAR_HEIGHT;
   private preMaximizeBounds: Rect | null = null;
   private manualMaximized = false;
   private readonly useSystemFrame = process.platform === 'linux';
@@ -941,6 +944,7 @@ export class AppController {
       toast: this.toast,
       chromeAvailable: this.sessions.isChromeAvailable(),
       findBarOpen: this.findBarOpen,
+      tabBarCollapsed: this.tabBarCollapsed,
       globalSnipRegistered: this.globalSnipRegistered,
       lowEndActiveAtBoot: this.lowEndActiveAtBoot,
       useSystemFrame: this.useSystemFrame,
@@ -1000,17 +1004,23 @@ export class AppController {
     }
   }
 
-  private applyAnimatedBounds(bottomReserve: number, findOffset: number): void {
+  private applyAnimatedBounds(
+    bottomReserve: number,
+    findOffset: number,
+    tabBarHeight: number = this.tabBarCollapsed ? 0 : CHROME.TAB_BAR_HEIGHT
+  ): void {
     if (this.win.isDestroyed()) return;
     const { width: contentW, height: contentH } = this.getSafeContentSize();
     const active = this.getActiveTopTab();
     if (!active) return;
 
+    const clampedTabH = Math.max(0, Math.round(tabBarHeight));
+    const top = clampedTabH + CHROME.TOOLBAR_HEIGHT + Math.round(findOffset);
+
     if (active.kind === 'single') {
       const inst = this.findInstance(active.instanceId);
       const v = inst ? this.viewPool.get(inst.id) : undefined;
       if (v) {
-        const top = CHROME.TAB_BAR_HEIGHT + CHROME.TOOLBAR_HEIGHT + Math.round(findOffset);
         v.setBounds({
           x: 0,
           y: top,
@@ -1021,19 +1031,19 @@ export class AppController {
       return;
     }
 
-    const top = CHROME.TAB_BAR_HEIGHT + CHROME.TOOLBAR_HEIGHT + Math.round(findOffset);
     const usableH = Math.max(180, contentH - top - Math.round(bottomReserve));
-    // Reuse computeWorkspaceLayout by shifting effective height to match animated bottom reserve
+    const staticTop = getChromeTopHeight(this.tabBarCollapsed) + (findOffset > 20 ? 40 : 0);
+    // Keep internal usableH exact so multi-row split heights never stretch mid-tween
     const computed = computeWorkspaceLayout(
       contentW,
-      top + usableH,
+      staticTop + usableH,
       active.layout,
       active.ratios,
       false,
-      findOffset > 20
+      findOffset > 20,
+      this.tabBarCollapsed
     );
-    // Align exact slot top offset during tween when find bar is mid-slide
-    const deltaTop = top - (CHROME.TAB_BAR_HEIGHT + CHROME.TOOLBAR_HEIGHT + (findOffset > 20 ? 40 : 0));
+    const deltaTop = top - staticTop;
     const count = LAYOUT_SLOT_COUNT[active.layout];
     for (let i = 0; i < count; i++) {
       const id = active.slotInstanceIds[i];
@@ -1045,36 +1055,51 @@ export class AppController {
           x: r.x,
           y: r.y + deltaTop,
           width: r.width,
-          height: Math.max(20, r.height - deltaTop),
+          height: r.height,
         });
       }
     }
   }
 
-  private animateChromeBars(targetBottom: number, targetFind: number): void {
+  private animateChromeBars(
+    targetBottom: number,
+    targetFind: number,
+    targetTabBarHeight: number = this.tabBarCollapsed ? 0 : CHROME.TAB_BAR_HEIGHT
+  ): void {
     this.stopTween();
     const startBottom = this.animatedBottomReserve;
     const startFind = this.animatedFindOffset;
-    if (!this.isFluidEnabled() || (startBottom === targetBottom && startFind === targetFind)) {
+    const startTabH = this.animatedTopOffset;
+    if (
+      !this.isFluidEnabled() ||
+      (startBottom === targetBottom && startFind === targetFind && startTabH === targetTabBarHeight)
+    ) {
       this.animatedBottomReserve = targetBottom;
       this.animatedFindOffset = targetFind;
+      this.animatedTopOffset = targetTabBarHeight;
       this.syncShellAndViews();
       return;
     }
 
     const startTime = Date.now();
-    const duration = 220;
+    const duration = startTabH !== targetTabBarHeight ? 260 : 220;
     this.tweenTimer = setInterval(() => {
       const t = Math.min(1, (Date.now() - startTime) / duration);
-      // easeOutCubic
+      // easeOutCubic — tracks --ease-fluid closely so native views stay locked beneath the toolbar
       const ease = 1 - Math.pow(1 - t, 3);
       this.animatedBottomReserve = startBottom + (targetBottom - startBottom) * ease;
       this.animatedFindOffset = startFind + (targetFind - startFind) * ease;
-      this.applyAnimatedBounds(this.animatedBottomReserve, this.animatedFindOffset);
+      this.animatedTopOffset = startTabH + (targetTabBarHeight - startTabH) * ease;
+      this.applyAnimatedBounds(
+        this.animatedBottomReserve,
+        this.animatedFindOffset,
+        this.animatedTopOffset
+      );
       if (t >= 1) {
         this.stopTween();
         this.animatedBottomReserve = targetBottom;
         this.animatedFindOffset = targetFind;
+        this.animatedTopOffset = targetTabBarHeight;
         this.syncShellAndViews();
       }
     }, 16);
@@ -1115,7 +1140,15 @@ export class AppController {
       };
       if (!this.win.isDestroyed()) {
         const { width: cw, height: ch } = this.getSafeContentSize();
-        const computed = computeWorkspaceLayout(cw, ch, ws.layout, ws.ratios, this.broadcastOpen, this.findBarOpen);
+        const computed = computeWorkspaceLayout(
+          cw,
+          ch,
+          ws.layout,
+          ws.ratios,
+          this.broadcastOpen,
+          this.findBarOpen,
+          this.tabBarCollapsed
+        );
         const count = LAYOUT_SLOT_COUNT[ws.layout];
         for (let i = 0; i < count; i++) {
           const id = ws.slotInstanceIds[i];
@@ -1177,6 +1210,7 @@ export class AppController {
     if (this.win.isDestroyed()) return;
     this.animatedBottomReserve = this.broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT : 0;
     this.animatedFindOffset = this.findBarOpen ? 40 : 0;
+    this.animatedTopOffset = this.tabBarCollapsed ? 0 : CHROME.TAB_BAR_HEIGHT;
     const { width: contentW, height: contentH } = this.getSafeContentSize();
     if (
       !this.lastShellBounds ||
@@ -1196,7 +1230,7 @@ export class AppController {
         inst.lastActiveAt = Date.now();
         visibleTargets.push({
           instance: inst,
-          rect: getSingleViewportRect(contentW, contentH, this.findBarOpen),
+          rect: getSingleViewportRect(contentW, contentH, this.findBarOpen, this.tabBarCollapsed),
         });
       }
     } else if (active?.kind === 'workspace') {
@@ -1206,7 +1240,8 @@ export class AppController {
         active.layout,
         active.ratios,
         this.broadcastOpen,
-        this.findBarOpen
+        this.findBarOpen,
+        this.tabBarCollapsed
       );
       const count = LAYOUT_SLOT_COUNT[active.layout];
       for (let i = 0; i < count; i++) {
@@ -1243,7 +1278,7 @@ export class AppController {
       const th = contentW < 620 ? 92 : 76;
       const tx = Math.round((contentW - tw) / 2);
       const bottomOffset = this.broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT + 12 : 16;
-      const ty = Math.max(82, contentH - th - bottomOffset);
+      const ty = Math.max(getChromeTopHeight(this.tabBarCollapsed) + 4, contentH - th - bottomOffset);
       if (
         !this.lastToastBounds ||
         this.lastToastBounds.x !== tx ||
@@ -1843,6 +1878,18 @@ export class AppController {
     this.pushState();
   }
 
+  private toggleTabBar(collapsed?: boolean): void {
+    const next = collapsed !== undefined ? Boolean(collapsed) : !this.tabBarCollapsed;
+    if (next === this.tabBarCollapsed) return;
+    this.tabBarCollapsed = next;
+    this.pushState();
+    this.animateChromeBars(
+      this.broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT : 0,
+      this.findBarOpen ? 40 : 0,
+      this.tabBarCollapsed ? 0 : CHROME.TAB_BAR_HEIGHT
+    );
+  }
+
   private toggleBroadcastBar(open?: boolean): void {
     const active = this.getActiveTopTab();
     if (active?.kind !== 'workspace') {
@@ -1922,7 +1969,8 @@ export class AppController {
       cw,
       ch,
       this.broadcastOpen,
-      this.findBarOpen
+      this.findBarOpen,
+      this.tabBarCollapsed
     );
 
     const computed = computeWorkspaceLayout(
@@ -1931,7 +1979,8 @@ export class AppController {
       ws.layout,
       ws.ratios,
       this.broadcastOpen,
-      this.findBarOpen
+      this.findBarOpen,
+      this.tabBarCollapsed
     );
     const count = LAYOUT_SLOT_COUNT[ws.layout];
     for (let i = 0; i < count; i++) {
@@ -2009,10 +2058,11 @@ export class AppController {
         transparent: false,
         alwaysOnTop: true,
         skipTaskbar: true,
-        resizable: false,
-        movable: false,
+        // Keep resizable/movable enabled so Mutter Wayland & X11 WMs honor true fullscreen instead of clamping to workArea
+        resizable: true,
+        movable: true,
         minimizable: false,
-        maximizable: false,
+        maximizable: true,
         fullscreenable: true,
         fullscreen: this.isWayland,
         show: false,
@@ -2041,11 +2091,15 @@ export class AppController {
       };
       syncSnipBounds();
       snipWin.on('resize', syncSnipBounds);
+      snipWin.on('show', syncSnipBounds);
+      snipWin.on('enter-full-screen', syncSnipBounds);
+      const snipSettleTimers: NodeJS.Timeout[] = [];
 
       this.snipWin = snipWin;
       this.snipView = snipView;
 
       snipWin.on('closed', () => {
+        for (const t of snipSettleTimers) clearTimeout(t);
         if (this.snipView && !this.snipView.webContents.isDestroyed()) {
           this.snipView.webContents.close({ waitForBeforeUnload: false });
         }
@@ -2064,6 +2118,9 @@ export class AppController {
         snipWin.setBounds(b);
       }
       syncSnipBounds();
+      // Re-sync after compositor fullscreen configure settles on Wayland/X11 so corners never stay clipped or misaligned
+      snipSettleTimers.push(setTimeout(syncSnipBounds, 60));
+      snipSettleTimers.push(setTimeout(syncSnipBounds, 180));
       snipWin.focus();
       snipView.webContents.focus();
     } catch (err) {
@@ -2486,6 +2543,7 @@ export class AppController {
       this.pushState();
       this.animateChromeBars(this.broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT : 0, this.findBarOpen ? 40 : 0);
     });
+    ipcMain.handle('tabBar:toggle', (_e, collapsed?: boolean) => this.toggleTabBar(collapsed));
 
     ipcMain.handle('external:chrome', (_e, url: string) => {
       const launched = openUrlInChromeApp(url);

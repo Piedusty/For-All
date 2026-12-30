@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Rect } from '../../shared/types';
 
 type ToolId = 'crop' | 'arrow' | 'box' | 'pen' | 'blur' | 'text';
@@ -28,17 +28,34 @@ export const SnipWindowApp: React.FC = () => {
   const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const committingRef = useRef(false);
+  const croppingRef = useRef(false);
+  croppingRef.current = cropping;
   const draftRef = useRef<Annotation | null>(null);
   draftRef.current = draft;
   const [viewport, setViewport] = useState({
     width: window.innerWidth,
     height: window.innerHeight,
   });
+  const [toolbarSize, setToolbarSize] = useState({ width: 620, height: 86 });
 
   useEffect(() => {
     const onResize = () => {
       setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    const onMove = (e: MouseEvent) => {
+      if (croppingRef.current) {
+        setCropCurr({ x: e.clientX, y: e.clientY });
+        return;
+      }
+      const cur = draftRef.current;
+      if (!cur) return;
+      if (cur.kind === 'pen') {
+        setDraft({ ...cur, points: [...cur.points, { x: e.clientX, y: e.clientY }] });
+      } else if (cur.kind === 'arrow' || cur.kind === 'box' || cur.kind === 'blur') {
+        setDraft({ ...cur, x2: e.clientX, y2: e.clientY });
+      }
     };
     const onUp = () => {
       setCropping(false);
@@ -50,9 +67,11 @@ export const SnipWindowApp: React.FC = () => {
       }
     };
     window.addEventListener('resize', onResize);
+    window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     return () => {
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
   }, []);
@@ -131,6 +150,18 @@ export const SnipWindowApp: React.FC = () => {
       setTextPos(null);
       setTextVal('');
     }
+    // Map viewport CSS coordinates into captured frame coordinates so crops stay exact even if the overlay window size differs from display.bounds
+    const frameW = frame?.width || viewport.width;
+    const frameH = frame?.height || viewport.height;
+    const frameScaleX = frameW / Math.max(1, viewport.width);
+    const frameScaleY = frameH / Math.max(1, viewport.height);
+    const cropInFrame: Rect = {
+      x: rect.x * frameScaleX,
+      y: rect.y * frameScaleY,
+      width: rect.width * frameScaleX,
+      height: rect.height * frameScaleY,
+    };
+
     let annotatedDataUrl: string | undefined;
     if (finalAnnotations.length > 0 && imgRef.current && imgRef.current.complete) {
       const img = imgRef.current;
@@ -150,28 +181,22 @@ export const SnipWindowApp: React.FC = () => {
         }
         fctx.restore();
 
+        const cropX = Math.max(0, Math.min(img.naturalWidth - 1, Math.round(rect.x * scaleX)));
+        const cropY = Math.max(0, Math.min(img.naturalHeight - 1, Math.round(rect.y * scaleY)));
+        const cropW = Math.max(1, Math.min(img.naturalWidth - cropX, Math.round(rect.width * scaleX)));
+        const cropH = Math.max(1, Math.min(img.naturalHeight - cropY, Math.round(rect.height * scaleY)));
         const out = document.createElement('canvas');
-        out.width = Math.max(1, Math.round(rect.width * scaleX));
-        out.height = Math.max(1, Math.round(rect.height * scaleY));
+        out.width = cropW;
+        out.height = cropH;
         const octx = out.getContext('2d');
         if (octx) {
-          octx.drawImage(
-            full,
-            Math.round(rect.x * scaleX),
-            Math.round(rect.y * scaleY),
-            out.width,
-            out.height,
-            0,
-            0,
-            out.width,
-            out.height
-          );
+          octx.drawImage(full, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
           annotatedDataUrl = out.toDataURL('image/png');
         }
       }
     }
     try {
-      await window.forAll.commitSnip(rect, action, annotatedDataUrl);
+      await window.forAll.commitSnip(cropInFrame, action, annotatedDataUrl);
     } finally {
       committingRef.current = false;
     }
@@ -188,16 +213,43 @@ export const SnipWindowApp: React.FC = () => {
     setTextVal('');
   };
 
+  useLayoutEffect(() => {
+    const el = toolbarRef.current;
+    if (!el || !rect || cropping) return;
+    const b = el.getBoundingClientRect();
+    const w = Math.ceil(b.width);
+    const h = Math.ceil(b.height);
+    if (w > 0 && h > 0 && (Math.abs(w - toolbarSize.width) > 1 || Math.abs(h - toolbarSize.height) > 1)) {
+      setToolbarSize({ width: w, height: h });
+    }
+  }, [rect, cropping, viewport, toolbarSize.width, toolbarSize.height]);
+
   const toolbarPos = useMemo(() => {
-    if (!rect) return { left: 16, top: 16 };
-    const estW = 530;
-    const estH = 82;
-    const left = Math.max(12, Math.min(viewport.width - estW, rect.x + rect.width - estW + 10));
+    if (!rect) return { left: 12, top: 12, maxWidth: Math.max(220, viewport.width - 24) };
+    const maxWidth = Math.max(220, viewport.width - 24);
+    const estW = Math.min(maxWidth, toolbarSize.width);
+    const estH = toolbarSize.height;
+    const left = Math.max(12, Math.min(viewport.width - estW - 12, rect.x + rect.width - estW));
+    const belowTop = rect.y + rect.height + 10;
+    const aboveTop = rect.y - estH - 10;
     const top =
-      rect.y + rect.height + estH + 14 > viewport.height
-        ? Math.max(12, rect.y - estH - 10)
-        : rect.y + rect.height + 10;
-    return { left, top };
+      belowTop + estH <= viewport.height - 12
+        ? belowTop
+        : aboveTop >= 12
+          ? aboveTop
+          : Math.max(12, viewport.height - estH - 12);
+    return { left, top, maxWidth };
+  }, [rect, viewport, toolbarSize]);
+
+  const sizeBadgeStyle = useMemo<React.CSSProperties>(() => {
+    if (!rect) return {};
+    const insideTop = rect.y < 28;
+    const alignRight = rect.x + 96 > viewport.width;
+    return {
+      top: insideTop ? 6 : -26,
+      left: alignRight ? 'auto' : insideTop ? 6 : 0,
+      right: alignRight ? (insideTop ? 6 : 0) : 'auto',
+    };
   }, [rect, viewport]);
 
   return (
@@ -236,17 +288,8 @@ export const SnipWindowApp: React.FC = () => {
           setDraft({ kind: 'pen', color, points: [{ x: e.clientX, y: e.clientY }] });
         }
       }}
-      onMouseMove={(e) => {
-        if (cropping) {
-          setCropCurr({ x: e.clientX, y: e.clientY });
-          return;
-        }
-        if (!draft) return;
-        if (draft.kind === 'pen') {
-          setDraft({ ...draft, points: [...draft.points, { x: e.clientX, y: e.clientY }] });
-        } else if (draft.kind === 'arrow' || draft.kind === 'box' || draft.kind === 'blur') {
-          setDraft({ ...draft, x2: e.clientX, y2: e.clientY });
-        }
+      onMouseMove={() => {
+        // Window-level mousemove handles dragging cleanly all the way into screen corners/edges.
       }}
       onMouseUp={() => {
         // Window-level mouseup listener handles both inside and outside releases cleanly.
@@ -265,7 +308,7 @@ export const SnipWindowApp: React.FC = () => {
           className="snip-rect"
           style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
         >
-          <span className="snip-size">
+          <span className="snip-size" style={sizeBadgeStyle}>
             {Math.round(rect.width)} × {Math.round(rect.height)}
           </span>
         </div>
@@ -294,7 +337,7 @@ export const SnipWindowApp: React.FC = () => {
       )}
 
       {rect && !cropping && (
-        <div className="snip-toolbar-stack" style={toolbarPos}>
+        <div ref={toolbarRef} className="snip-toolbar-stack" style={toolbarPos}>
           <div className="snip-bar">
             {(
               [
@@ -429,17 +472,11 @@ function drawAnnotation(
       tmp.height = Math.max(2, Math.round(rh / px));
       const tctx = tmp.getContext('2d');
       if (tctx) {
-        tctx.drawImage(
-          img,
-          rx * sx,
-          ry * sy,
-          rw * sx,
-          rh * sy,
-          0,
-          0,
-          tmp.width,
-          tmp.height
-        );
+        const bx = Math.max(0, Math.min(img.naturalWidth - 1, rx * sx));
+        const by = Math.max(0, Math.min(img.naturalHeight - 1, ry * sy));
+        const bw = Math.max(1, Math.min(img.naturalWidth - bx, rw * sx));
+        const bh = Math.max(1, Math.min(img.naturalHeight - by, rh * sy));
+        tctx.drawImage(img, bx, by, bw, bh, 0, 0, tmp.width, tmp.height);
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(tmp, 0, 0, tmp.width, tmp.height, rx, ry, rw, rh);
         ctx.imageSmoothingEnabled = true;

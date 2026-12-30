@@ -215,6 +215,7 @@ export interface AppState {
   toast: ToastNotice | null;
   chromeAvailable: boolean;
   findBarOpen: boolean;
+  tabBarCollapsed: boolean;
   globalSnipRegistered: boolean;
   lowEndActiveAtBoot: boolean;
   useSystemFrame: boolean;
@@ -286,6 +287,7 @@ export interface ForAllBridge {
   findInPage: (instanceId: string, text: string, forward?: boolean) => Promise<void>;
   stopFindInPage: (instanceId: string) => Promise<void>;
   toggleFindBar: (open?: boolean) => Promise<void>;
+  toggleTabBar: (collapsed?: boolean) => Promise<void>;
   openInChrome: (url: string) => Promise<void>;
   openInSystemBrowser: (url: string) => Promise<void>;
   dismissGoogleNotice: (instanceId: string) => Promise<void>;

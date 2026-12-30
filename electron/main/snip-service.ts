@@ -118,12 +118,37 @@ function tryPortalScreenshot(display: Electron.Display): Promise<CapturedFrame |
           return;
         }
         const buf = fs.readFileSync(filePath);
-        const img = nativeImage.createFromBuffer(buf);
+        let img = nativeImage.createFromBuffer(buf);
         if (img.isEmpty()) {
           resolve('UNAVAILABLE');
           return;
         }
-        const size = img.getSize();
+        let size = img.getSize();
+        // Multi-monitor Wayland portals capture the full virtual desktop; crop to the active display when needed.
+        const allDisplays = screen.getAllDisplays();
+        if (allDisplays.length > 1) {
+          const minX = Math.min(...allDisplays.map((d) => d.bounds.x));
+          const minY = Math.min(...allDisplays.map((d) => d.bounds.y));
+          const maxX = Math.max(...allDisplays.map((d) => d.bounds.x + d.bounds.width));
+          const maxY = Math.max(...allDisplays.map((d) => d.bounds.y + d.bounds.height));
+          const virtW = Math.max(1, maxX - minX);
+          const virtH = Math.max(1, maxY - minY);
+          const scaleVirtX = size.width / virtW;
+          const scaleVirtY = size.height / virtH;
+          const singleRatio = size.width / Math.max(1, display.bounds.width);
+          const expectedScale = display.scaleFactor || 1;
+          if (Math.abs(scaleVirtX - expectedScale) + 0.15 < Math.abs(singleRatio - expectedScale)) {
+            const cx = Math.max(0, Math.min(size.width - 1, Math.round((display.bounds.x - minX) * scaleVirtX)));
+            const cy = Math.max(0, Math.min(size.height - 1, Math.round((display.bounds.y - minY) * scaleVirtY)));
+            const cw = Math.max(1, Math.min(size.width - cx, Math.round(display.bounds.width * scaleVirtX)));
+            const ch = Math.max(1, Math.min(size.height - cy, Math.round(display.bounds.height * scaleVirtY)));
+            const cropped = img.crop({ x: cx, y: cy, width: cw, height: ch });
+            if (!cropped.isEmpty()) {
+              img = nativeImage.createFromBuffer(cropped.toPNG());
+              size = img.getSize();
+            }
+          }
+        }
         resolve({
           dataUrl: img.toDataURL(),
           width: display.bounds.width,
@@ -213,12 +238,14 @@ export class SnipService {
 
   getCroppedImage(crop: Rect): Electron.NativeImage | null {
     if (!this.lastCapture) return null;
-    const { image, scaleFactor } = this.lastCapture;
+    const { image, width: frameW, height: frameH } = this.lastCapture;
     const fullSize = image.getSize();
-    const x = Math.max(0, Math.min(fullSize.width - 1, Math.round(crop.x * scaleFactor)));
-    const y = Math.max(0, Math.min(fullSize.height - 1, Math.round(crop.y * scaleFactor)));
-    const w = Math.max(1, Math.min(fullSize.width - x, Math.round(crop.width * scaleFactor)));
-    const h = Math.max(1, Math.min(fullSize.height - y, Math.round(crop.height * scaleFactor)));
+    const scaleX = fullSize.width / Math.max(1, frameW);
+    const scaleY = fullSize.height / Math.max(1, frameH);
+    const x = Math.max(0, Math.min(fullSize.width - 1, Math.round(crop.x * scaleX)));
+    const y = Math.max(0, Math.min(fullSize.height - 1, Math.round(crop.y * scaleY)));
+    const w = Math.max(1, Math.min(fullSize.width - x, Math.round(crop.width * scaleX)));
+    const h = Math.max(1, Math.min(fullSize.height - y, Math.round(crop.height * scaleY)));
     const cropped = image.crop({ x, y, width: w, height: h });
     return cropped.isEmpty() ? null : nativeImage.createFromBuffer(cropped.toPNG());
   }

@@ -66,6 +66,7 @@ const bridge: ForAllBridge = {
     ipcRenderer.invoke('nav:find', instanceId, text, forward),
   stopFindInPage: (instanceId: string) => ipcRenderer.invoke('nav:stopFind', instanceId),
   toggleFindBar: (open?: boolean) => ipcRenderer.invoke('nav:toggleFindBar', open),
+  toggleTabBar: (collapsed?: boolean) => ipcRenderer.invoke('tabBar:toggle', collapsed),
   openInChrome: (url: string) => ipcRenderer.invoke('external:chrome', url),
   openInSystemBrowser: (url: string) => ipcRenderer.invoke('external:system', url),
   dismissGoogleNotice: (instanceId: string) =>

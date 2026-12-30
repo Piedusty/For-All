@@ -28,16 +28,17 @@ function makeSlot(index: number, x: number, y: number, w: number, h: number): Co
   };
 }
 
-export function getChromeTopHeight(): number {
-  return CHROME.TAB_BAR_HEIGHT + CHROME.TOOLBAR_HEIGHT;
+export function getChromeTopHeight(tabBarCollapsed = false): number {
+  return (tabBarCollapsed ? 0 : CHROME.TAB_BAR_HEIGHT) + CHROME.TOOLBAR_HEIGHT;
 }
 
 export function getSingleViewportRect(
   contentW: number,
   contentH: number,
-  findBarOpen = false
+  findBarOpen = false,
+  tabBarCollapsed = false
 ): Rect {
-  const top = getChromeTopHeight() + (findBarOpen ? 40 : 0);
+  const top = getChromeTopHeight(tabBarCollapsed) + (findBarOpen ? 40 : 0);
   return {
     x: 0,
     y: top,
@@ -61,9 +62,10 @@ export function computeWorkspaceLayout(
   layout: LayoutMode,
   ratios: SplitRatios,
   broadcastOpen: boolean,
-  findBarOpen = false
+  findBarOpen = false,
+  tabBarCollapsed = false
 ): ComputedWorkspaceLayout {
-  const top = getChromeTopHeight() + (findBarOpen ? 40 : 0);
+  const top = getChromeTopHeight(tabBarCollapsed) + (findBarOpen ? 40 : 0);
   const bottomReserve = broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT : 0;
   const usableW = Math.max(200, Math.round(contentW));
   const usableH = Math.max(180, Math.round(contentH - top - bottomReserve));
@@ -194,9 +196,10 @@ export function updateRatiosForPointer(
   contentW: number,
   contentH: number,
   broadcastOpen: boolean,
-  findBarOpen = false
+  findBarOpen = false,
+  tabBarCollapsed = false
 ): SplitRatios {
-  const top = getChromeTopHeight() + (findBarOpen ? 40 : 0);
+  const top = getChromeTopHeight(tabBarCollapsed) + (findBarOpen ? 40 : 0);
   const bottomReserve = broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT : 0;
   const usableW = Math.max(200, contentW);
   const usableH = Math.max(180, contentH - top - bottomReserve);

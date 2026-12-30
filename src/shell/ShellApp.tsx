@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LAYOUT_SLOT_COUNT } from '../../shared/constants';
 import { computeWorkspaceLayout, getSingleViewportRect } from '../../shared/layout';
 import { DEFAULT_PROVIDERS } from '../../shared/providers';
@@ -55,6 +55,18 @@ export const ShellApp: React.FC = () => {
   const prevZoomRef = useRef<{ id: string; factor: number; kind: string } | null>(null);
   const findRef = useRef<HTMLInputElement>(null);
   const skipRenameBlurRef = useRef(false);
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const tabsScrollRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const brandDockRef = useRef<HTMLDivElement>(null);
+  const brandBtnRef = useRef<HTMLButtonElement>(null);
+  const brandGlyphRef = useRef<HTMLSpanElement>(null);
+  const navGroupRef = useRef<HTMLDivElement>(null);
+  const urlBarRef = useRef<HTMLFormElement>(null);
+  const barAnimsRef = useRef<Animation[]>([]);
+  const barAnimTimerRef = useRef<number | null>(null);
+  const prevTabBarCollapsedRef = useRef<boolean | null>(null);
+  const [barAnimating, setBarAnimating] = useState(false);
 
   useEffect(() => {
     let gotLiveState = false;
@@ -185,20 +197,188 @@ export const ShellApp: React.FC = () => {
       activeTab.layout,
       ratios,
       state.broadcastOpen,
-      state.findBarOpen
+      state.findBarOpen,
+      state.tabBarCollapsed
     );
   }, [state, activeTab, size, liveRatios]);
 
   const singleRect = useMemo(
-    () => getSingleViewportRect(size.width, size.height, state?.findBarOpen),
-    [size, state?.findBarOpen]
+    () =>
+      getSingleViewportRect(
+        size.width,
+        size.height,
+        state?.findBarOpen,
+        state?.tabBarCollapsed
+      ),
+    [size, state?.findBarOpen, state?.tabBarCollapsed]
   );
 
   useEffect(() => {
     return () => {
       if (memFlashTimerRef.current) window.clearTimeout(memFlashTimerRef.current);
+      if (barAnimTimerRef.current) window.clearTimeout(barAnimTimerRef.current);
+      for (const a of barAnimsRef.current) a.cancel();
+      barAnimsRef.current = [];
     };
   }, []);
+
+  useLayoutEffect(() => {
+    if (!state) return;
+    const collapsed = state.tabBarCollapsed;
+    const prev = prevTabBarCollapsedRef.current;
+    prevTabBarCollapsedRef.current = collapsed;
+    if (prev === null || prev === collapsed) return;
+
+    for (const a of barAnimsRef.current) a.cancel();
+    barAnimsRef.current = [];
+    if (barAnimTimerRef.current) {
+      window.clearTimeout(barAnimTimerRef.current);
+      barAnimTimerRef.current = null;
+    }
+
+    const prefersReduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const animEnabled =
+      state.settings.animations && !state.settings.lowEndMode && !prefersReduced;
+
+    if (!animEnabled) {
+      setBarAnimating(false);
+      return;
+    }
+
+    setBarAnimating(true);
+    const easeFluid = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    const easeSpring = 'cubic-bezier(0.34, 1.36, 0.64, 1)';
+    const barUp = collapsed;
+    const started: Animation[] = [];
+    const play = (
+      el: Element | null | undefined,
+      frames: Keyframe[],
+      timing: KeyframeAnimationOptions
+    ) => {
+      if (!el || typeof el.animate !== 'function') return;
+      started.push(el.animate(frames, timing));
+    };
+
+    play(
+      tabStripRef.current,
+      [
+        { transform: barUp ? 'translateY(0px)' : 'translateY(-40px)', opacity: barUp ? 1 : 0 },
+        { transform: barUp ? 'translateY(-40px)' : 'translateY(0px)', opacity: barUp ? 0 : 1 },
+      ],
+      { duration: 245, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' }
+    );
+
+    play(
+      tabsScrollRef.current,
+      [{ opacity: barUp ? 1 : 0 }, { opacity: barUp ? 0 : 1 }],
+      { duration: 150, easing: 'ease-out' }
+    );
+
+    play(
+      toolbarRef.current,
+      [
+        { transform: barUp ? 'translateY(0px)' : 'translateY(-40px)' },
+        { transform: barUp ? 'translateY(-40px)' : 'translateY(0px)' },
+      ],
+      { duration: 260, easing: easeFluid }
+    );
+
+    play(
+      brandDockRef.current,
+      [
+        { width: barUp ? '0px' : '28px', marginRight: barUp ? '-6px' : '0px' },
+        { width: barUp ? '28px' : '0px', marginRight: barUp ? '0px' : '-6px' },
+      ],
+      { duration: 320, delay: 40, easing: easeSpring, fill: 'both' }
+    );
+
+    const navBtns = navGroupRef.current
+      ? Array.from(navGroupRef.current.querySelectorAll('.tb-btn'))
+      : [];
+    navBtns.forEach((btn, idx) => {
+      play(
+        btn,
+        barUp
+          ? [
+              { transform: 'translateX(-8px) scale(0.96)', offset: 0 },
+              { transform: 'translateX(4px) scale(1.04)', offset: 0.6 },
+              { transform: 'translateX(0px) scale(1)', offset: 1 },
+            ]
+          : [
+              { transform: 'translateX(6px) scale(0.97)', offset: 0 },
+              { transform: 'translateX(-3px) scale(1.03)', offset: 0.6 },
+              { transform: 'translateX(0px) scale(1)', offset: 1 },
+            ],
+        { duration: 245, delay: 45 + idx * 32, easing: easeSpring, fill: 'backwards' }
+      );
+    });
+
+    play(
+      urlBarRef.current,
+      barUp
+        ? [
+            { transform: 'translateX(-4px)', offset: 0 },
+            { transform: 'translateX(3px)', offset: 0.65 },
+            { transform: 'translateX(0px)', offset: 1 },
+          ]
+        : [
+            { transform: 'translateX(4px)', offset: 0 },
+            { transform: 'translateX(-2px)', offset: 0.65 },
+            { transform: 'translateX(0px)', offset: 1 },
+          ],
+      { duration: 230, delay: 165, easing: easeSpring, fill: 'backwards' }
+    );
+
+    // Brand mark hops down into the toolbar with Spring Tuck overshoot (and hops back up on restore)
+    play(
+      brandBtnRef.current,
+      barUp
+        ? [
+            { transform: 'translateY(0px) scale(1)', offset: 0 },
+            { transform: 'translateY(-3px) scale(0.9)', offset: 0.14 },
+            { transform: 'translateY(16px) scale(1.12)', offset: 0.44 },
+            { transform: 'translateY(-8px) scale(0.96)', offset: 0.78 },
+            { transform: 'translateY(-4px) scale(1)', offset: 1 },
+          ]
+        : [
+            { transform: 'translateY(-4px) scale(1)', offset: 0 },
+            { transform: 'translateY(12px) scale(0.9)', offset: 0.3 },
+            { transform: 'translateY(-4px) scale(1.08)', offset: 0.72 },
+            { transform: 'translateY(0px) scale(1)', offset: 1 },
+          ],
+      { duration: 390, delay: 14, easing: 'ease-out', fill: 'both' }
+    );
+
+    // Inner glyph flips 180° over the X axis into "A" as it lands (and flips back to "∀" on restore)
+    play(
+      brandGlyphRef.current,
+      barUp
+        ? [
+            { transform: 'perspective(220px) rotateX(0deg)', offset: 0 },
+            { transform: 'perspective(220px) rotateX(0deg)', offset: 0.16 },
+            { transform: 'perspective(220px) rotateX(104deg)', offset: 0.48 },
+            { transform: 'perspective(220px) rotateX(198deg)', offset: 0.8 },
+            { transform: 'perspective(220px) rotateX(180deg)', offset: 1 },
+          ]
+        : [
+            { transform: 'perspective(220px) rotateX(180deg)', offset: 0 },
+            { transform: 'perspective(220px) rotateX(90deg)', offset: 0.4 },
+            { transform: 'perspective(220px) rotateX(-16deg)', offset: 0.78 },
+            { transform: 'perspective(220px) rotateX(0deg)', offset: 1 },
+          ],
+      { duration: 390, delay: 14, easing: 'ease-out', fill: 'both' }
+    );
+
+    barAnimsRef.current = started;
+    barAnimTimerRef.current = window.setTimeout(() => {
+      barAnimTimerRef.current = null;
+      for (const a of barAnimsRef.current) a.cancel();
+      barAnimsRef.current = [];
+      setBarAnimating(false);
+    }, 430);
+  }, [state?.tabBarCollapsed, state?.settings.animations, state?.settings.lowEndMode]);
 
   const handleOptimizeMemory = async () => {
     if (optimizingMem) return;
@@ -237,10 +417,65 @@ export const ShellApp: React.FC = () => {
     await window.forAll.broadcastPaste(clean, targets.length ? targets : visibleIds);
   };
 
+  const renderWinControls = (compact = false) => (
+    <div className={`win-controls ${compact ? 'win-controls-toolbar' : ''}`}>
+      <button
+        className="win-btn"
+        title="Minimize"
+        onClick={() => window.forAll.minimizeWindow()}
+      >
+        <svg width="11" height="11" viewBox="0 0 12 12">
+          <rect x="1" y="5.5" width="10" height="1.2" fill="currentColor" />
+        </svg>
+      </button>
+      <button
+        className="win-btn"
+        title={state.isMaximized ? 'Restore' : 'Maximize'}
+        onClick={() => window.forAll.toggleMaximizeWindow()}
+      >
+        {state.isMaximized ? (
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+            <rect x="3" y="1.5" width="7.5" height="7.5" />
+            <path d="M1.5 4v6.5H8" />
+          </svg>
+        ) : (
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+            <rect x="1.5" y="1.5" width="9" height="9" />
+          </svg>
+        )}
+      </button>
+      <button
+        className="win-btn close"
+        title="Close For All"
+        onClick={() => window.forAll.closeWindow()}
+      >
+        <IconClose size={12} />
+      </button>
+    </div>
+  );
+
   return (
-    <div className="shell-root">
+    <div
+      className={`shell-root ${state.tabBarCollapsed ? 'tab-bar-collapsed' : ''} ${barAnimating ? 'is-bar-animating' : ''}`}
+    >
+      {/* ── Unclipped App Icon (∀ hops into toolbar & flips to A when hiding the upper bar) ── */}
+      <button
+        ref={brandBtnRef}
+        type="button"
+        className="brand-mark"
+        aria-label={state.tabBarCollapsed ? 'Show tab bar' : 'Hide tab bar'}
+        aria-pressed={state.tabBarCollapsed}
+        title={state.tabBarCollapsed ? 'Show Tab Bar' : 'Hide Tab Bar (click again to restore)'}
+        onClick={() => window.forAll.toggleTabBar()}
+      >
+        <span ref={brandGlyphRef} className="brand-mark-glyph">
+          <IconForAll size={16} />
+        </span>
+      </button>
+
       {/* ── Top Browser-Style Tab Strip (warm espresso silhouette) ── */}
       <div
+        ref={tabStripRef}
         className={`tab-strip ${state.useSystemFrame ? 'system-frame' : ''}`}
         onDoubleClick={(e) => {
           if (state.useSystemFrame) return;
@@ -249,15 +484,9 @@ export const ShellApp: React.FC = () => {
           }
         }}
       >
-        <button
-          className="brand-mark"
-          title="For All Command Palette (Ctrl+K)"
-          onClick={() => window.forAll.openOverlay({ mode: 'command-palette' })}
-        >
-          <IconForAll size={16} />
-        </button>
+        <div className="brand-mark-spacer" aria-hidden="true" />
 
-        <div className="tabs-scroll">
+        <div ref={tabsScrollRef} className="tabs-scroll">
           {state.topTabs.map((tab, idx) => {
             const isActive = activeTab?.id === tab.id;
             const nextIsActive = state.topTabs[idx + 1]?.id === activeTab?.id;
@@ -475,48 +704,15 @@ export const ShellApp: React.FC = () => {
         {!state.useSystemFrame && (
           <>
             <div className="drag-spacer" />
-
-            <div className="win-controls">
-              <button
-                className="win-btn"
-                title="Minimize"
-                onClick={() => window.forAll.minimizeWindow()}
-              >
-                <svg width="11" height="11" viewBox="0 0 12 12">
-                  <rect x="1" y="5.5" width="10" height="1.2" fill="currentColor" />
-                </svg>
-              </button>
-              <button
-                className="win-btn"
-                title={state.isMaximized ? 'Restore' : 'Maximize'}
-                onClick={() => window.forAll.toggleMaximizeWindow()}
-              >
-                {state.isMaximized ? (
-                  <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
-                    <rect x="3" y="1.5" width="7.5" height="7.5" />
-                    <path d="M1.5 4v6.5H8" />
-                  </svg>
-                ) : (
-                  <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
-                    <rect x="1.5" y="1.5" width="9" height="9" />
-                  </svg>
-                )}
-              </button>
-              <button
-                className="win-btn close"
-                title="Close For All"
-                onClick={() => window.forAll.closeWindow()}
-              >
-                <IconClose size={12} />
-              </button>
-            </div>
+            {renderWinControls(false)}
           </>
         )}
       </div>
 
       {/* ── Compact Toolbar ── */}
-      <div className="toolbar">
-        <div className="tb-group">
+      <div ref={toolbarRef} className="toolbar">
+        <div ref={brandDockRef} className="tb-brand-dock" aria-hidden="true" />
+        <div ref={navGroupRef} className="tb-group">
           <button
             className="tb-btn"
             disabled={!focusedInst || !focusedInst.canGoBack}
@@ -552,6 +748,7 @@ export const ShellApp: React.FC = () => {
         </div>
 
         <form
+          ref={urlBarRef}
           className="url-bar"
           onSubmit={(e) => {
             e.preventDefault();
@@ -720,6 +917,7 @@ export const ShellApp: React.FC = () => {
             <IconSettings />
           </button>
         </div>
+        {!state.useSystemFrame && state.tabBarCollapsed && renderWinControls(true)}
       </div>
 
       {focusedInst?.isLoading && <div className="loading-bar" />}
