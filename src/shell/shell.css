@@ -68,6 +68,10 @@
   opacity: 1;
 }
 
+.brand-mark {
+  transition: background 150ms var(--ease-fluid), opacity 150ms var(--ease-fluid);
+}
+
 .shell-root.tab-bar-collapsed .brand-mark {
   transform: translateY(-4px);
 }
@@ -114,6 +118,21 @@
   flex: 0 1 215px;
   min-width: 96px;
   -webkit-app-region: no-drag;
+}
+
+[data-anim="on"] .tab-wrap {
+  animation: tabSlideIn 220ms var(--ease-spring) both;
+}
+
+@keyframes tabSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .tab-wrap.workspace-tab {
@@ -196,6 +215,11 @@
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+.tab-wrap.is-active .tab-item::before,
+.tab-wrap.is-active .tab-item::after {
+  animation: faFadeIn 180ms var(--ease-fluid) both;
+}
+
 .tab-icon {
   width: 16px;
   height: 16px;
@@ -208,6 +232,11 @@
   font-size: 10px;
   font-weight: 700;
   color: #fff;
+  transition: transform 180ms var(--ease-spring);
+}
+
+[data-anim="on"] .tab-item:hover .tab-icon {
+  transform: scale(1.08);
 }
 
 .tab-icon img {
@@ -270,12 +299,20 @@
   color: inherit;
   opacity: 0.65;
   flex-shrink: 0;
-  transition: background 100ms ease, opacity 100ms ease;
+  transition: background 140ms var(--ease-fluid), opacity 140ms var(--ease-fluid), transform 160ms var(--ease-spring);
 }
 
 .tab-close:hover {
   opacity: 1;
   background: rgba(255, 255, 255, 0.14);
+}
+
+[data-anim="on"] .tab-close:hover {
+  transform: scale(1.12);
+}
+
+[data-anim="on"] .tab-close:active {
+  transform: scale(0.88);
 }
 
 [data-appearance="light"] .tab-close:hover {
@@ -293,12 +330,20 @@
   color: var(--text-tab-inactive);
   flex-shrink: 0;
   -webkit-app-region: no-drag;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background 160ms var(--ease-fluid), color 160ms var(--ease-fluid), transform 220ms var(--ease-spring);
 }
 
 .tab-add-btn:hover {
   background: var(--tab-hover);
   color: var(--text);
+}
+
+[data-anim="on"] .tab-add-btn:hover {
+  transform: rotate(90deg) scale(1.06);
+}
+
+[data-anim="on"] .tab-add-btn:active {
+  transform: rotate(90deg) scale(0.88);
 }
 
 .drag-spacer {
@@ -323,12 +368,16 @@
   align-items: center;
   justify-content: center;
   color: var(--text-tab-inactive);
-  transition: background 100ms ease, color 100ms ease;
+  transition: background 140ms var(--ease-fluid), color 140ms var(--ease-fluid), transform 140ms var(--ease-spring);
 }
 
 .win-btn:hover {
   background: var(--tab-hover);
   color: var(--text);
+}
+
+[data-anim="on"] .win-btn:active {
+  transform: scale(0.92);
 }
 
 .win-btn.close:hover {
@@ -407,11 +456,11 @@
 }
 
 [data-anim="on"] .tb-btn:hover:not(:disabled) {
-  transform: translateY(-0.5px);
+  transform: translateY(-0.5px) scale(1.04);
 }
 
 [data-anim="on"] .tb-btn:active:not(:disabled) {
-  transform: scale(0.94);
+  transform: scale(0.91);
 }
 
 .tb-btn:hover:not(:disabled) {
@@ -440,11 +489,12 @@
   align-items: center;
   gap: 6px;
   padding: 0 10px;
-  transition: border-color 120ms ease;
+  transition: border-color 180ms var(--ease-fluid), box-shadow 180ms var(--ease-fluid), background 180ms var(--ease-fluid);
 }
 
 .url-bar:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .url-dot {
@@ -452,6 +502,11 @@
   height: 7px;
   border-radius: 999px;
   flex-shrink: 0;
+  transition: background 240ms var(--ease-fluid), transform 200ms var(--ease-spring);
+}
+
+.url-bar:focus-within .url-dot {
+  transform: scale(1.22);
 }
 
 .url-input {
@@ -471,10 +526,15 @@
   background: var(--accent-soft);
   color: var(--accent);
   white-space: nowrap;
+  transition: filter 150ms var(--ease-fluid), transform 160ms var(--ease-spring);
 }
 
 .url-chrome-btn:hover {
   filter: brightness(1.1);
+}
+
+[data-anim="on"] .url-chrome-btn:active {
+  transform: scale(0.94);
 }
 
 .mode-switch {
@@ -497,12 +557,16 @@
   gap: 4px;
   color: var(--text-muted);
   font-size: 11px;
-  transition: background 110ms ease, color 110ms ease;
+  transition: background 160ms var(--ease-fluid), color 160ms var(--ease-fluid), transform 170ms var(--ease-spring);
 }
 
 .mode-btn:hover {
   color: var(--text);
   background: var(--surface-hover);
+}
+
+[data-anim="on"] .mode-btn:active {
+  transform: scale(0.9);
 }
 
 .mode-btn.active {
@@ -523,11 +587,16 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  transition: border-color 180ms var(--ease-fluid), color 180ms var(--ease-fluid), background 180ms var(--ease-fluid), transform 160ms var(--ease-spring), box-shadow 180ms var(--ease-fluid);
 }
 
 .mem-pill:hover {
   border-color: var(--accent);
   color: var(--text);
+}
+
+[data-anim="on"] .mem-pill:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 .mem-pill.warn {
@@ -542,9 +611,17 @@
   opacity: 0.85;
 }
 
+[data-anim="on"] .mem-pill.optimizing {
+  animation: faSoftPulse 1.1s ease-in-out infinite;
+}
+
 .mem-pill.cleaned {
   border-color: var(--success);
   color: var(--success);
+}
+
+[data-anim="on"] .mem-pill.cleaned {
+  animation: faPopIn 220ms var(--ease-bounce) both;
 }
 
 .zoom-flash-pill {
@@ -562,6 +639,10 @@
   align-items: center;
   pointer-events: none;
   flex-shrink: 0;
+}
+
+[data-anim="on"] .zoom-flash-pill {
+  animation: faPopIn 200ms var(--ease-bounce) both;
 }
 
 /* ── Find Bar (fluid slide down + slide up!) ── */
@@ -622,6 +703,7 @@
   padding: 0 6px 0 8px;
   overflow: hidden;
   z-index: 12;
+  transition: background 180ms var(--ease-fluid), border-color 180ms var(--ease-fluid);
 }
 
 .tile-header.focused {
@@ -634,6 +716,12 @@
   height: 8px;
   border-radius: 999px;
   flex-shrink: 0;
+  transition: box-shadow 200ms var(--ease-fluid), transform 200ms var(--ease-spring);
+}
+
+.tile-header.focused .tile-dot {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  transform: scale(1.1);
 }
 
 .tile-title {
@@ -680,6 +768,7 @@
   justify-content: center;
   font-size: 11px;
   color: var(--text-secondary);
+  transition: background 140ms var(--ease-fluid), color 140ms var(--ease-fluid), transform 140ms var(--ease-spring);
 }
 
 .tile-zoom-btn:hover {
@@ -687,11 +776,16 @@
   color: var(--text);
 }
 
+[data-anim="on"] .tile-zoom-btn:active {
+  transform: scale(0.86);
+}
+
 .tile-zoom-val {
   padding: 0 3px;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+  transition: color 140ms var(--ease-fluid);
 }
 
 .tile-zoom-val:hover {
@@ -707,11 +801,20 @@
   justify-content: center;
   color: var(--text-muted);
   flex-shrink: 0;
+  transition: background 140ms var(--ease-fluid), color 140ms var(--ease-fluid), transform 160ms var(--ease-spring);
 }
 
 .tile-action:hover {
   background: var(--surface-hover);
   color: var(--text);
+}
+
+[data-anim="on"] .tile-action:hover {
+  transform: scale(1.08);
+}
+
+[data-anim="on"] .tile-action:active {
+  transform: scale(0.88);
 }
 
 .empty-slot-card {
@@ -725,6 +828,10 @@
   padding: 20px;
   text-align: center;
   z-index: 10;
+}
+
+[data-anim="on"] .empty-slot-card {
+  animation: faRiseIn 240ms var(--ease-fluid) both;
 }
 
 .empty-slot-title {
@@ -752,12 +859,21 @@
   gap: 6px;
   font-size: 12px;
   color: var(--text);
-  transition: border-color 110ms ease, background 110ms ease;
+  transition: border-color 150ms var(--ease-fluid), background 150ms var(--ease-fluid), transform 180ms var(--ease-spring), box-shadow 180ms var(--ease-fluid);
 }
 
 .slot-pick-chip:hover {
   border-color: var(--accent);
   background: var(--surface-hover);
+}
+
+[data-anim="on"] .slot-pick-chip:hover {
+  transform: translateY(-1.5px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+[data-anim="on"] .slot-pick-chip:active {
+  transform: scale(0.95);
 }
 
 /* ── Draggable 6px Dividers ── */
@@ -777,7 +893,7 @@
   height: 34px;
   border-radius: 99px;
   background: var(--gutter-handle);
-  transition: background 120ms ease, height 120ms ease;
+  transition: background 150ms var(--ease-fluid), height 190ms var(--ease-spring);
 }
 
 .divider-gutter.axis-y::after {
@@ -786,7 +902,7 @@
   width: 34px;
   border-radius: 99px;
   background: var(--gutter-handle);
-  transition: background 120ms ease, width 120ms ease;
+  transition: background 150ms var(--ease-fluid), width 190ms var(--ease-spring);
 }
 
 .divider-gutter:hover {
@@ -886,6 +1002,15 @@
   align-items: center;
   gap: 4px;
   color: var(--text-muted);
+  transition: border-color 150ms var(--ease-fluid), background 150ms var(--ease-fluid), color 150ms var(--ease-fluid), transform 160ms var(--ease-spring);
+}
+
+[data-anim="on"] .broadcast-chip:hover {
+  transform: translateY(-0.5px);
+}
+
+[data-anim="on"] .broadcast-chip:active {
+  transform: scale(0.93);
 }
 
 .broadcast-chip.on {
@@ -904,10 +1029,12 @@
   border-radius: 8px;
   color: var(--text);
   outline: none;
+  transition: border-color 170ms var(--ease-fluid), box-shadow 170ms var(--ease-fluid);
 }
 
 .broadcast-input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .primary-btn {
@@ -922,10 +1049,20 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  transition: filter 150ms var(--ease-fluid), transform 170ms var(--ease-spring), box-shadow 180ms var(--ease-fluid);
 }
 
 .primary-btn:hover {
   filter: brightness(1.06);
+}
+
+[data-anim="on"] .primary-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px var(--accent-soft);
+}
+
+[data-anim="on"] .primary-btn:active {
+  transform: scale(0.95);
 }
 
 /* ── Toast & Empty State ── */
@@ -982,6 +1119,14 @@
   top: 38px;
 }
 
+[data-anim="on"] .shell-empty-state > * {
+  animation: faRiseIn 260ms var(--ease-fluid) both;
+}
+
+[data-anim="on"] .shell-empty-state > :nth-child(2) { animation-delay: 45ms; }
+[data-anim="on"] .shell-empty-state > :nth-child(3) { animation-delay: 90ms; }
+[data-anim="on"] .shell-empty-state > :nth-child(4) { animation-delay: 135ms; }
+
 .hibernated-banner {
   position: absolute;
   display: flex;
@@ -994,14 +1139,22 @@
   z-index: 10;
 }
 
+[data-anim="on"] .hibernated-banner {
+  animation: faRiseIn 220ms var(--ease-fluid) both;
+}
+
+[data-anim="on"] .hibernated-banner > svg {
+  animation: faFloatGentle 3.6s ease-in-out infinite;
+}
+
 .loading-bar {
   position: absolute;
   top: 77px;
   left: 0;
   height: 2px;
-  width: 35%;
-  background: var(--accent);
-  animation: loadSlide 1.1s ease-in-out infinite;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: loadSlide 1.15s var(--ease-fluid) infinite;
   z-index: 25;
   transition: top 260ms var(--ease-fluid);
 }
