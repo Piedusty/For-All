@@ -34,3 +34,29 @@ export const LAYOUT_LABELS = {
   'triple-main-right': 'Triple (Main + 2)',
   quad: 'Quad (2×2)',
 } as const;
+
+export const DEFAULT_TOOLBAR_PINNED_IDS = ['optimizer', 'snip', 'vault'] as const;
+
+export const ALL_TOOLBAR_TOOL_IDS = [
+  'optimizer',
+  'snip',
+  'vault',
+  'scratchpad',
+  'prompts',
+  'history',
+  'commandPalette',
+  'quickTheme',
+  'miniCompanion',
+] as const;
+
+export const TOOLBAR_TOOL_META = {
+  optimizer: { label: 'Prompt Optimizer', short: 'Optimize', hotkeyKey: 'promptOptimizer' },
+  snip: { label: 'Snip Screen', short: 'Snip', hotkeyKey: 'snip' },
+  vault: { label: 'File Container', short: 'Files', hotkeyKey: null },
+  scratchpad: { label: 'Cross-AI Scratchpad', short: 'Notes', hotkeyKey: 'scratchpad' },
+  prompts: { label: 'Prompt Library', short: 'Library', hotkeyKey: 'prompts' },
+  history: { label: 'Clip & Snip History', short: 'History', hotkeyKey: 'history' },
+  commandPalette: { label: 'Command Palette', short: 'Commands', hotkeyKey: 'commandPalette' },
+  quickTheme: { label: 'Quick Theme Switcher', short: 'Themes', hotkeyKey: null },
+  miniCompanion: { label: 'Mini Companion Mode', short: 'Mini', hotkeyKey: null },
+} as const;

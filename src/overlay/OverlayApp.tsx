@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ALL_TOOLBAR_TOOL_IDS,
+  DEFAULT_TOOLBAR_PINNED_IDS,
+  TOOLBAR_TOOL_META,
+} from '../../shared/constants';
+import {
   comboFromParts,
   DEFAULT_HOTKEYS,
   HOTKEY_ACTIONS,
@@ -11,24 +16,55 @@ import {
   OptimizerMode,
   optimizePromptLocally,
 } from '../../shared/optimizer';
-import { BUILTIN_PROMPTS, fillPromptTemplate, PROMPT_CATEGORIES } from '../../shared/prompts';
+import {
+  BUILTIN_PROMPTS,
+  expandSlashPrompt,
+  fillPromptTemplate,
+  getSlashSlug,
+  matchSlashPrompts,
+  PROMPT_CATEGORIES,
+} from '../../shared/prompts';
 import { DEFAULT_PROVIDERS } from '../../shared/providers';
 import { ThemeAppearance, THEMES } from '../../shared/themes';
-import { AppState, LayoutMode, LocalToolsStatus, Rect, WorkspaceTopTab } from '../../shared/types';
 import {
+  AppState,
+  LayoutMode,
+  LocalToolsStatus,
+  Rect,
+  ToolbarToolId,
+  VaultPreviewData,
+  WorkspaceTopTab,
+} from '../../shared/types';
+import {
+  IconAutoBackup,
+  IconBook,
   IconCheck,
   IconClose,
+  IconCommand,
+  IconDarkCss,
+  IconDiffView,
   IconExternal,
   IconForAll,
+  IconHibernateShield,
   IconHistory,
   IconKeyboard,
   IconLayout,
+  IconMarkdownExport,
+  IconMiniCompanion,
   IconNote,
   IconPalette,
+  IconPin,
   IconPlus,
+  IconProfileDeck,
+  IconPromptVars,
+  IconQuickTheme,
+  IconScissors,
   IconSparkle,
+  IconUpdate,
+  IconVault,
   IconZap,
 } from '../shared/Icons';
+import { getProviderLogo } from '../shared/providerLogos';
 import { useThemeVars } from '../shared/useThemeVars';
 
 export const OverlayApp: React.FC = () => {
@@ -46,9 +82,13 @@ export const OverlayApp: React.FC = () => {
     const unMem = window.forAll.onMemoryUpdated((mem) => {
       setState((prev) => (prev ? { ...prev, memory: mem } : prev));
     });
+    const unUpdate = window.forAll.onUpdateChanged((upd) => {
+      setState((prev) => (prev ? { ...prev, update: upd } : prev));
+    });
     return () => {
       unState();
       unMem();
+      unUpdate();
     };
   }, []);
 
@@ -91,8 +131,823 @@ export const OverlayApp: React.FC = () => {
       />
     );
   }
+  if (overlay.mode === 'overflow-capsule') return <OverflowCapsuleOverlay state={state} />;
+  if (overlay.mode === 'vault') return <VaultModal state={state} />;
   if (overlay.mode === 'settings') return <SettingsModal state={state} />;
   return null;
+};
+
+/* ── Safe Markdown Renderer for GitHub Release Notes ── */
+function renderInlineMd(text: string, keyPrefix: string): React.ReactNode[] {
+  const parts: React.ReactNode[] = [];
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  let last = 0;
+  let idx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    const tok = m[0];
+    if (tok.startsWith('**') && tok.endsWith('**')) {
+      parts.push(<strong key={`${keyPrefix}-b-${idx++}`}>{tok.slice(2, -2)}</strong>);
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
+      parts.push(<code key={`${keyPrefix}-c-${idx++}`} className="rn-code">{tok.slice(1, -1)}</code>);
+    } else {
+      const lm = tok.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+      if (lm) {
+        const href = lm[2];
+        parts.push(
+          <button
+            key={`${keyPrefix}-l-${idx++}`}
+            type="button"
+            className="rn-link"
+            onClick={() => window.forAll.openInSystemBrowser(href)}
+          >
+            {lm[1]}
+          </button>
+        );
+      } else {
+        parts.push(tok);
+      }
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+const ReleaseNotesView: React.FC<{ markdown: string }> = ({ markdown }) => {
+  const cleaned = markdown
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(details|summary|p|div|span|img|picture|source|a)[^>]*>/gi, '')
+    .replace(/\r\n/g, '\n');
+
+  const lines = cleaned.split('\n');
+  const blocks: React.ReactNode[] = [];
+  let bullets: React.ReactNode[] = [];
+  let bIdx = 0;
+
+  const flushBullets = () => {
+    if (bullets.length) {
+      blocks.push(<ul key={`ul-${bIdx++}`} className="rn-list">{bullets}</ul>);
+      bullets = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw) {
+      flushBullets();
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(raw)) {
+      flushBullets();
+      blocks.push(<hr key={`hr-${bIdx++}`} className="rn-hr" />);
+      continue;
+    }
+    const hm = raw.match(/^(#{1,4})\s+(.*)$/);
+    if (hm) {
+      flushBullets();
+      const lvl = hm[1].length;
+      blocks.push(
+        <div key={`h-${bIdx++}`} className={`rn-h rn-h${Math.min(3, lvl)}`}>
+          {renderInlineMd(hm[2], `h${i}`)}
+        </div>
+      );
+      continue;
+    }
+    const bm = raw.match(/^[-*+]\s+(.*)$/);
+    if (bm) {
+      bullets.push(<li key={`li-${i}`}>{renderInlineMd(bm[1], `li${i}`)}</li>);
+      continue;
+    }
+    const nm = raw.match(/^\d+\.\s+(.*)$/);
+    if (nm) {
+      bullets.push(<li key={`li-${i}`}>{renderInlineMd(nm[1], `ni${i}`)}</li>);
+      continue;
+    }
+    flushBullets();
+    blocks.push(
+      <p key={`p-${bIdx++}`} className="rn-p">
+        {renderInlineMd(raw, `p${i}`)}
+      </p>
+    );
+  }
+  flushBullets();
+
+  return <div className="rn-container">{blocks}</div>;
+};
+
+/* ── File Container / Document Vault Modal ── */
+const TEXT_PASTE_EXTS = new Set([
+  '.txt', '.md', '.csv', '.js', '.ts', '.tsx', '.jsx', '.py', '.java', '.go', '.rs',
+  '.c', '.cpp', '.h', '.cs', '.rb', '.php', '.sh', '.bash', '.ps1', '.bat', '.json',
+  '.yaml', '.yml', '.toml', '.xml', '.html', '.css', '.scss', '.sql', '.env', '.ini', '.log',
+]);
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const VaultModal: React.FC<{ state: AppState }> = ({ state }) => {
+  const [query, setQuery] = useState('');
+  const [cat, setCat] = useState<'all' | 'image' | 'doc' | 'code' | 'other'>('all');
+  const [targetAi, setTargetAi] = useState<string>('active');
+  const [dragOver, setDragOver] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(state.vaultFiles?.[0]?.id || null);
+  const [preview, setPreview] = useState<VaultPreviewData | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [zoom, setZoom] = useState(100);
+  const [listWidthPx, setListWidthPx] = useState(290);
+  const [resizing, setResizing] = useState(false);
+  const [editingTags, setEditingTags] = useState(false);
+  const [tagDraft, setTagDraft] = useState('');
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const dragStartRef = useRef<{ x: number; startW: number } | null>(null);
+
+  const files = state.vaultFiles || [];
+  const totalBytes = useMemo(() => files.reduce((s, f) => s + (f.sizeBytes || 0), 0), [files]);
+
+  const counts = useMemo(
+    () => ({
+      all: files.length,
+      doc: files.filter((f) => f.category === 'doc').length,
+      image: files.filter((f) => f.category === 'image').length,
+      code: files.filter((f) => f.category === 'code').length,
+      other: files.filter((f) => f.category === 'other').length,
+    }),
+    [files]
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return files.filter((f) => {
+      if (cat !== 'all' && f.category !== cat) return false;
+      if (!q) return true;
+      return (
+        f.originalName.toLowerCase().includes(q) ||
+        f.ext.toLowerCase().includes(q) ||
+        f.category.toLowerCase().includes(q) ||
+        (f.tags || '').toLowerCase().includes(q)
+      );
+    });
+  }, [files, query, cat]);
+
+  const selectedFile = useMemo(
+    () => filtered.find((f) => f.id === selectedId) || files.find((f) => f.id === selectedId) || filtered[0] || null,
+    [filtered, files, selectedId]
+  );
+
+  useEffect(() => {
+    if (selectedFile && selectedFile.id !== selectedId) {
+      setSelectedId(selectedFile.id);
+    }
+  }, [selectedFile?.id, selectedId]);
+
+  useEffect(() => {
+    let alive = true;
+    if (!selectedFile) {
+      setPreview(null);
+      return;
+    }
+    setPreviewLoading(true);
+    setEditingTags(false);
+    setTagDraft(selectedFile.tags || '');
+    setZoom(100);
+    window.forAll
+      .readVaultPreview(selectedFile.id)
+      .then((res) => {
+        if (alive) setPreview(res);
+      })
+      .catch(() => {
+        if (alive) setPreview({ kind: 'binary' });
+      })
+      .finally(() => {
+        if (alive) setPreviewLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedFile?.id]);
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    const list = Array.from(e.dataTransfer.files || []);
+    const paths = list.map((f) => window.forAll.getPathForFile(f)).filter(Boolean);
+    if (paths.length > 0) {
+      await window.forAll.addVaultFilePaths(paths);
+    }
+  };
+
+  const clampListWidth = (rawW: number) => {
+    const containerW = bodyRef.current?.clientWidth || 780;
+    const minW = 175;
+    const maxW = Math.max(minW + 40, Math.round(containerW * 0.62));
+    return Math.max(minW, Math.min(maxW, Math.round(rawW)));
+  };
+
+  const onSplitterDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStartRef.current = { x: e.clientX, startW: listWidthPx };
+    setResizing(true);
+  };
+
+  const onSplitterMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStartRef.current) return;
+    const dx = e.clientX - dragStartRef.current.x;
+    setListWidthPx(clampListWidth(dragStartRef.current.startW + dx));
+  };
+
+  const onSplitterUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStartRef.current) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    dragStartRef.current = null;
+    setResizing(false);
+  };
+
+  const stepZoom = (delta: number) => {
+    setZoom((z) => Math.max(50, Math.min(260, z + delta)));
+  };
+
+  const onPreviewWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    stepZoom(e.deltaY < 0 ? 15 : -15);
+  };
+
+  const onListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!filtered.length) return;
+    const idx = filtered.findIndex((f) => f.id === selectedFile?.id);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = filtered[Math.min(filtered.length - 1, idx + 1)];
+      if (next) setSelectedId(next.id);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev = filtered[Math.max(0, idx - 1)];
+      if (prev) setSelectedId(prev.id);
+    }
+  };
+
+  const canPasteText = Boolean(
+    selectedFile &&
+      TEXT_PASTE_EXTS.has(selectedFile.ext.toLowerCase()) &&
+      selectedFile.sizeBytes <= 2 * 1024 * 1024
+  );
+
+  return (
+    <div className="ov-backdrop center" onClick={() => window.forAll.closeOverlay()}>
+      <div
+        className={`ov-modal vault-finder-modal ${dragOver ? 'drag-over' : ''} ${resizing ? 'is-resizing' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDragOver(false);
+        }}
+        onDrop={handleDrop}
+      >
+        <div className="ov-head">
+          <div className="ov-title">
+            <IconVault size={16} /> File Container
+            <span style={{ fontSize: 11.5, fontWeight: 400, color: 'var(--text-muted)' }}>
+              ({files.length} · {formatFileSize(totalBytes)})
+            </span>
+          </div>
+          <div className="ov-row">
+            <button type="button" className="ov-btn" onClick={() => window.forAll.openVaultFolder()}>
+              Open Folder
+            </button>
+            <button type="button" className="ov-btn primary" onClick={() => window.forAll.uploadVaultFiles()}>
+              <IconPlus size={13} /> Upload File(s)
+            </button>
+            <button className="ov-close" onClick={() => window.forAll.closeOverlay()}>
+              <IconClose />
+            </button>
+          </div>
+        </div>
+
+        <div className="vault-finder-body">
+          {/* Column 1: Library Sidebar */}
+          <aside className="vault-sidebar">
+            <div className="ov-section-label" style={{ padding: '4px 8px 0', marginBottom: 4 }}>
+              Library
+            </div>
+            {([
+              ['all', 'All Files'],
+              ['doc', 'Documents'],
+              ['image', 'Images'],
+              ['code', 'Code'],
+              ['other', 'Other'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`vault-side-btn ${cat === id ? 'active' : ''}`}
+                onClick={() => setCat(id)}
+              >
+                <span>{label}</span>
+                <span className="vault-side-count">{counts[id]}</span>
+              </button>
+            ))}
+
+            <div className="vault-sidebar-foot">
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-muted)' }}>
+                <span>Stored</span>
+                <span style={{ fontFamily: 'var(--font-mono)' }}>{formatFileSize(totalBytes)}</span>
+              </div>
+              <div className="vault-storage-bar">
+                <div
+                  className="vault-storage-fill"
+                  style={{ width: `${Math.min(100, Math.max(files.length ? 8 : 0, (totalBytes / (50 * 1024 * 1024)) * 100))}%` }}
+                />
+              </div>
+              <button
+                type="button"
+                className="ov-btn"
+                style={{ width: '100%', justifyContent: 'center', fontSize: 11.5 }}
+                onClick={() => window.forAll.uploadVaultFiles()}
+              >
+                Drop or Upload
+              </button>
+            </div>
+          </aside>
+
+          {/* Columns 2 + Divider + 3 */}
+          <div ref={bodyRef} className="vault-split-main">
+            {/* Column 2: Searchable File Table */}
+            <div className="vault-list-col" style={{ width: listWidthPx }} onKeyDown={onListKeyDown}>
+              <div className="vault-search-bar">
+                <input
+                  className="ov-input"
+                  style={{ height: 30, fontSize: 12 }}
+                  placeholder="Search name, .ext, or tag..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+
+              <div className="vault-table-scroll">
+                {filtered.length === 0 ? (
+                  <div className="vault-empty-msg">
+                    {files.length === 0
+                      ? 'Drop files here or click Upload to store local copies.'
+                      : 'No files match your search.'}
+                  </div>
+                ) : (
+                  filtered.map((item) => {
+                    const active = selectedFile?.id === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`vault-table-row ${active ? 'active' : ''}`}
+                        onClick={() => setSelectedId(item.id)}
+                        onDoubleClick={() => window.forAll.pasteVaultFile(item.id, 'file', targetAi)}
+                        title={`${item.originalName} — double-click to paste`}
+                      >
+                        <span className={`vault-badge cat-${item.category}`}>
+                          {(item.ext.replace(/^\./, '') || item.category).slice(0, 4).toUpperCase()}
+                        </span>
+                        <span className="vault-row-info">
+                          <span className="vault-name">{item.originalName}</span>
+                          <span className="vault-meta">
+                            {formatFileSize(item.sizeBytes)}
+                            {item.tags ? ` · ${item.tags}` : ''}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="vault-list-foot">
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  {filtered.length} item{filtered.length === 1 ? '' : 's'}
+                </span>
+                <select
+                  className="ov-select"
+                  style={{ height: 24, fontSize: 11, padding: '0 6px' }}
+                  value={targetAi}
+                  onChange={(e) => setTargetAi(e.target.value)}
+                >
+                  <option value="active">Active Pane</option>
+                  {DEFAULT_PROVIDERS.filter((p) => p.authNote !== 'local-hub').map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}{p.id === 'gemini' ? ' (Chrome)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Windows-Style Draggable Vertical Divider */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize file list and preview inspector"
+              title="Drag to resize · Double-click to reset"
+              className={`vault-splitter ${resizing ? 'dragging' : ''}`}
+              onPointerDown={onSplitterDown}
+              onPointerMove={onSplitterMove}
+              onPointerUp={onSplitterUp}
+              onPointerCancel={onSplitterUp}
+              onDoubleClick={() => setListWidthPx(290)}
+            >
+              <span className="vault-splitter-line" />
+            </div>
+
+            {/* Column 3: Inline Right Inspector & Zoomable Live Preview */}
+            <aside className="vault-inspector">
+              {!selectedFile ? (
+                <div className="vault-empty-msg">
+                  Select a file on the left to preview, zoom, tag, or paste into an AI.
+                </div>
+              ) : (
+                <>
+                  <div className="vault-insp-head">
+                    <div style={{ minWidth: 0, flex: '1 1 auto' }}>
+                      <div className="vault-insp-title" title={selectedFile.originalName}>
+                        {selectedFile.originalName}
+                      </div>
+                      <div className="vault-meta">
+                        {formatFileSize(selectedFile.sizeBytes)} · {new Date(selectedFile.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+
+                    {/* Zoom Controls (Images, PDFs, Text/Code) */}
+                    {preview && preview.kind !== 'binary' && (
+                      <div className="vault-zoom-pill" title="Zoom preview (or Ctrl + Scroll Wheel)">
+                        <button type="button" onClick={() => stepZoom(-20)} title="Zoom out">−</button>
+                        <button
+                          type="button"
+                          className="vault-zoom-val"
+                          onClick={() => setZoom(100)}
+                          title="Reset zoom to 100%"
+                        >
+                          {zoom}%
+                        </button>
+                        <button type="button" onClick={() => stepZoom(20)} title="Zoom in">+</button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="vault-preview-stage" onWheel={onPreviewWheel}>
+                    {previewLoading ? (
+                      <div className="vault-empty-msg">Loading preview…</div>
+                    ) : preview?.kind === 'image' && preview.dataUrl ? (
+                      <div className="vault-preview-scroll">
+                        <img
+                          src={preview.dataUrl}
+                          alt={selectedFile.originalName}
+                          className="vault-preview-img"
+                          style={{ width: `${zoom}%`, maxWidth: 'none' }}
+                        />
+                      </div>
+                    ) : preview?.kind === 'pdf' && preview.fileUrl ? (
+                      <iframe
+                        key={`${selectedFile.id}-${zoom}`}
+                        title={selectedFile.originalName}
+                        src={`${preview.fileUrl}#toolbar=0&navpanes=0&zoom=${zoom}`}
+                        className="vault-preview-pdf"
+                      />
+                    ) : preview?.kind === 'text' && preview.text !== undefined ? (
+                      <div
+                        className="vault-preview-code"
+                        style={{ fontSize: `${Math.max(8, Math.round((12 * zoom) / 100))}px` }}
+                      >
+                        {preview.text.split(/\r?\n/).map((line, i) => (
+                          <div key={i} className="vault-code-line">
+                            <span className="vault-code-ln">{i + 1}</span>
+                            <span className="vault-code-txt">{line || ' '}</span>
+                          </div>
+                        ))}
+                        {preview.truncated && (
+                          <div className="vault-meta" style={{ padding: '8px 6px' }}>
+                            Preview truncated to first 256 KB — Paste Text copies up to 2 MB.
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="vault-empty-msg" style={{ gap: 10 }}>
+                        <span className={`vault-badge cat-${selectedFile.category}`} style={{ height: 38, minWidth: 58, fontSize: 12 }}>
+                          {(selectedFile.ext.replace(/^\./, '') || 'FILE').toUpperCase()}
+                        </span>
+                        <div style={{ fontWeight: 600, color: 'var(--text)' }}>{selectedFile.originalName}</div>
+                        <div>Binary preview unavailable in-app ({formatFileSize(selectedFile.sizeBytes)}).</div>
+                        <button
+                          type="button"
+                          className="ov-btn"
+                          onClick={() => window.forAll.openVaultFileExternal(selectedFile.id)}
+                        >
+                          Open Externally
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Tags inline */}
+                  <div className="vault-tags-row">
+                    {editingTags ? (
+                      <>
+                        <input
+                          autoFocus
+                          className="ov-input"
+                          style={{ height: 26, fontSize: 11.5 }}
+                          placeholder="Tags (e.g. spec, resume, bug)"
+                          value={tagDraft}
+                          onChange={(e) => setTagDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              window.forAll.updateVaultFileTags(selectedFile.id, tagDraft);
+                              setEditingTags(false);
+                            } else if (e.key === 'Escape') {
+                              setEditingTags(false);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="ov-btn primary"
+                          style={{ height: 26, padding: '0 9px', fontSize: 11 }}
+                          onClick={() => {
+                            window.forAll.updateVaultFileTags(selectedFile.id, tagDraft);
+                            setEditingTags(false);
+                          }}
+                        >
+                          Save
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="vault-meta" style={{ flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          Tags: {selectedFile.tags || 'none'}
+                        </span>
+                        <button
+                          type="button"
+                          className="ov-btn"
+                          style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                          onClick={() => {
+                            setTagDraft(selectedFile.tags || '');
+                            setEditingTags(true);
+                          }}
+                        >
+                          Edit Tags
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Action Footer */}
+                  <div className="vault-insp-actions">
+                    <button
+                      type="button"
+                      className="ov-btn primary"
+                      style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                      onClick={() => window.forAll.pasteVaultFile(selectedFile.id, 'file', targetAi)}
+                    >
+                      {selectedFile.category === 'image' ? 'Paste Image' : 'Paste File'}
+                    </button>
+                    {canPasteText && (
+                      <button
+                        type="button"
+                        className="ov-btn"
+                        style={{ height: 28, padding: '0 9px', fontSize: 11.5 }}
+                        onClick={() => window.forAll.pasteVaultFile(selectedFile.id, 'text', targetAi)}
+                      >
+                        Paste Text
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ov-btn"
+                      style={{ height: 28, padding: '0 8px', fontSize: 11.5 }}
+                      onClick={() => window.forAll.revealVaultFile(selectedFile.id)}
+                    >
+                      Reveal
+                    </button>
+                    <button
+                      type="button"
+                      className="ov-btn"
+                      style={{ height: 28, padding: '0 8px', fontSize: 11.5 }}
+                      onClick={() => window.forAll.copyVaultFilePath(selectedFile.id)}
+                    >
+                      Path
+                    </button>
+                    <button
+                      type="button"
+                      className="ov-btn"
+                      style={{ height: 28, padding: '0 8px', fontSize: 11.5 }}
+                      onClick={() => window.forAll.openVaultFileExternal(selectedFile.id)}
+                    >
+                      Open
+                    </button>
+                    <button
+                      type="button"
+                      className="ov-btn danger"
+                      style={{ height: 28, padding: '0 8px', fontSize: 11.5, marginLeft: 'auto' }}
+                      onClick={() => window.forAll.deleteVaultFile(selectedFile.id)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </>
+              )}
+            </aside>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ── Step 4 Preview 3: Sliding Icon Capsule (+ Quick Theme Switcher) ── */
+const OverflowCapsuleOverlay: React.FC<{ state: AppState }> = ({ state }) => {
+  const [showThemes, setShowThemes] = useState(state.overlay.capsuleTab === 'themes');
+
+  useEffect(() => {
+    setShowThemes(state.overlay.capsuleTab === 'themes');
+  }, [state.overlay.capsuleTab]);
+
+  const pinnedIds = (state.settings.toolbarPinnedIds?.length
+    ? state.settings.toolbarPinnedIds
+    : [...DEFAULT_TOOLBAR_PINNED_IDS]
+  ).filter((id): id is ToolbarToolId =>
+    (ALL_TOOLBAR_TOOL_IDS as readonly string[]).includes(id)
+  );
+
+  const overflowIds = (ALL_TOOLBAR_TOOL_IDS as readonly ToolbarToolId[]).filter(
+    (id) => !pinnedIds.includes(id)
+  );
+
+  const focusedInst = state.instances.find((i) => i.id === state.focusedInstanceId);
+
+  const togglePin = (toolId: ToolbarToolId) => {
+    const next = pinnedIds.includes(toolId)
+      ? pinnedIds.filter((x) => x !== toolId)
+      : [...pinnedIds, toolId];
+    window.forAll.updateSettings({ toolbarPinnedIds: next });
+  };
+
+  const renderToolIcon = (id: ToolbarToolId) => {
+    switch (id) {
+      case 'optimizer': return <IconSparkle size={16} />;
+      case 'scratchpad': return <IconNote size={16} />;
+      case 'history': return <IconHistory size={16} />;
+      case 'prompts': return <IconBook size={16} />;
+      case 'snip': return <IconScissors size={16} />;
+      case 'vault': return <IconVault size={16} />;
+      case 'commandPalette': return <IconCommand size={16} />;
+      case 'quickTheme': return <IconQuickTheme size={16} />;
+      case 'miniCompanion': return <IconMiniCompanion size={16} />;
+    }
+  };
+
+  const runTool = (id: ToolbarToolId) => {
+    switch (id) {
+      case 'optimizer': window.forAll.openOverlay({ mode: 'optimizer' }); return;
+      case 'scratchpad': window.forAll.openOverlay({ mode: 'scratchpad' }); return;
+      case 'history': window.forAll.openOverlay({ mode: 'history' }); return;
+      case 'prompts': window.forAll.openOverlay({ mode: 'prompts' }); return;
+      case 'snip':
+        window.forAll.closeOverlay();
+        window.forAll.startSnip();
+        return;
+      case 'vault':
+        window.forAll.openOverlay({ mode: 'vault' });
+        return;
+      case 'commandPalette': window.forAll.openOverlay({ mode: 'command-palette' }); return;
+      case 'quickTheme': setShowThemes((v) => !v); return;
+      case 'miniCompanion':
+        window.forAll.closeOverlay();
+        window.forAll.toggleMiniMode();
+        return;
+    }
+  };
+
+  const rightPx = Math.max(8, state.overlay.anchorRight ?? 40);
+  const topPx = Math.max(40, state.overlay.anchorTop ?? (state.tabBarCollapsed ? 44 : 84));
+  const effectiveMode: 'light' | 'dark' =
+    state.settings.themeAppearance === 'light'
+      ? 'light'
+      : state.settings.themeAppearance === 'dark'
+        ? 'dark'
+        : state.systemPrefersDark
+          ? 'dark'
+          : 'light';
+
+  return (
+    <div className="capsule-backdrop" onClick={() => window.forAll.closeOverlay()}>
+      <div
+        className="capsule-dock"
+        style={{ right: rightPx, top: topPx }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="capsule-rail" role="toolbar" aria-label="More Tools">
+          {overflowIds.length === 0 ? (
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '0 8px' }}>
+              All tools pinned
+            </span>
+          ) : (
+            overflowIds.map((id) => {
+              const meta = TOOLBAR_TOOL_META[id];
+              const hotkey = meta.hotkeyKey ? state.settings.hotkeys[meta.hotkeyKey] : '';
+              const active =
+                (id === 'quickTheme' && showThemes) ||
+                (id === 'miniCompanion' && state.miniMode);
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`capsule-tool-btn ${active ? 'active' : ''}`}
+                  title={`${meta.label}${hotkey ? ` (${hotkey})` : ''} — Right-click to pin to toolbar`}
+                  onClick={() => runTool(id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    togglePin(id);
+                  }}
+                >
+                  {renderToolIcon(id)}
+                  <span className="capsule-tooltip">
+                    {meta.short}{hotkey ? ` · ${hotkey}` : ''}
+                  </span>
+                </button>
+              );
+            })
+          )}
+          {focusedInst && (
+            <>
+              <span className="capsule-sep" />
+              <button
+                type="button"
+                className={`capsule-tool-btn ${focusedInst.darkCss ? 'active' : ''}`}
+                title={focusedInst.darkCss ? `Disable Dark CSS on ${focusedInst.name}` : `Force Dark CSS on ${focusedInst.name}`}
+                onClick={() => {
+                  window.forAll.toggleDarkCss(focusedInst.id);
+                  window.forAll.closeOverlay();
+                }}
+              >
+                <IconDarkCss size={15} />
+                <span className="capsule-tooltip">Dark CSS</span>
+              </button>
+            </>
+          )}
+        </div>
+
+        {showThemes && (
+          <div className="quick-theme-card">
+            <div className="ov-row" style={{ justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <IconPalette size={13} /> Quick Theme Switcher
+              </span>
+              <div className="ov-row" style={{ gap: 4 }}>
+                {(['system', 'light', 'dark'] as ThemeAppearance[]).map((ap) => (
+                  <button
+                    key={ap}
+                    type="button"
+                    className={`cat-pill ${state.settings.themeAppearance === ap ? 'active' : ''}`}
+                    style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                    onClick={() => window.forAll.updateSettings({ themeAppearance: ap })}
+                  >
+                    {ap === 'system' ? 'Auto' : ap === 'light' ? 'Light' : 'Dark'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="qt-swatch-grid">
+              {THEMES.map((t) => {
+                const p = effectiveMode === 'dark' ? t.dark : t.light;
+                const active = state.settings.theme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`qt-swatch-btn ${active ? 'active' : ''}`}
+                    onClick={() => window.forAll.updateSettings({ theme: t.id })}
+                  >
+                    <span className="qt-dot" style={{ background: p.accent }} />
+                    {t.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 };
 
 const DragShield: React.FC<{ cursor: string }> = ({ cursor }) => {
@@ -153,7 +1008,7 @@ const Toggle: React.FC<{ on: boolean; onToggle: () => void; label?: string }> = 
 
 /* ── 1. Token & Quality Prompt Optimizer (Zero API!) ── */
 const OptimizerModal: React.FC<{ state: AppState }> = ({ state }) => {
-  const [rawInput, setRawInput] = useState('');
+  const [rawInput, setRawInput] = useState(state.overlay.initialText || '');
   const [mode, setMode] = useState<OptimizerMode>(state.settings.optimizerMode || 'quality');
   const [providerId, setProviderId] = useState(state.settings.optimizerProviderId || 'claude');
   const [editedOutput, setEditedOutput] = useState('');
@@ -343,7 +1198,9 @@ const LocalAgentsPanel: React.FC<{ closeOnOpen?: boolean }> = ({ closeOnOpen = f
     <div className="provider-grid">
       <div className="provider-card">
         <div className="provider-card-top">
-          <span className="provider-avatar" style={{ background: '#4285F4' }}>A</span>
+          <span className="provider-avatar has-logo">
+            <img src={getProviderLogo('antigravity-ide')} alt="" />
+          </span>
           <span className="provider-name">Antigravity IDE</span>
         </div>
         <div className="provider-desc">
@@ -387,7 +1244,9 @@ const LocalAgentsPanel: React.FC<{ closeOnOpen?: boolean }> = ({ closeOnOpen = f
 
       <div className="provider-card">
         <div className="provider-card-top">
-          <span className="provider-avatar" style={{ background: '#6E56CF' }}>H</span>
+          <span className="provider-avatar has-logo">
+            <img src={getProviderLogo('antigravity-hub')} alt="" />
+          </span>
           <span className="provider-name">Antigravity Hub</span>
         </div>
         <div className="provider-desc">
@@ -457,7 +1316,9 @@ const LocalAgentsPanel: React.FC<{ closeOnOpen?: boolean }> = ({ closeOnOpen = f
 
       <div className="provider-card">
         <div className="provider-card-top">
-          <span className="provider-avatar" style={{ background: '#0E9F6E' }}>C</span>
+          <span className="provider-avatar has-logo">
+            <img src={getProviderLogo('codex-cli')} alt="" />
+          </span>
           <span className="provider-name">Codex CLI</span>
         </div>
         <div className="provider-desc">
@@ -628,40 +1489,39 @@ const LauncherModal: React.FC<{ state: AppState }> = ({ state }) => {
           <div>
             <div className="ov-section-label">AI Websites (Persistent Sessions · Zero APIs)</div>
             <div className="provider-grid">
-              {DEFAULT_PROVIDERS.map((p) => (
-                <button
-                  key={p.id}
-                  className="provider-card"
-                  onClick={async () => {
-                    if (p.authNote === 'local-hub') {
-                      const res = await window.forAll.startAntigravityHub({ openTab: true });
-                      if (res.ok) window.forAll.closeOverlay();
-                      return;
-                    }
-                    window.forAll.createAiTab(p.id, {
-                      accountLabel: newAcctMode ? `Account ${Date.now().toString().slice(-3)}` : undefined,
-                    });
-                    window.forAll.closeOverlay();
-                  }}
-                >
-                  <div className="provider-card-top">
-                    <span className="provider-avatar" style={{ background: p.accent }}>
-                      {p.name.slice(0, 1)}
-                    </span>
-                    <span className="provider-name">{p.name}</span>
-                  </div>
-                  <div className="provider-desc">{p.tagline}</div>
-                  {p.authNote === 'google-blocked' ? (
-                    <span className="provider-badge warn">Use Chrome for Google Sign-In</span>
-                  ) : p.authNote === 'local-hub' ? (
-                    <span className="provider-badge">Local Hub :4400 / IDE</span>
-                  ) : p.id === 'duckai' ? (
-                    <span className="provider-badge">No login needed (free tier)</span>
-                  ) : (
-                    <span className="provider-badge">Use Email login (no Google SSO)</span>
-                  )}
-                </button>
-              ))}
+              {DEFAULT_PROVIDERS.filter((p) => p.authNote !== 'local-hub').map((p) => {
+                const logo = getProviderLogo(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    className="provider-card"
+                    onClick={() => {
+                      window.forAll.createAiTab(p.id, {
+                        accountLabel: newAcctMode ? `Account ${Date.now().toString().slice(-3)}` : undefined,
+                      });
+                      window.forAll.closeOverlay();
+                    }}
+                  >
+                    <div className="provider-card-top">
+                      <span
+                        className={`provider-avatar ${logo ? 'has-logo' : ''} ${p.id === 'codex' ? 'has-logo-codex' : ''}`}
+                        style={logo ? undefined : { background: p.accent }}
+                      >
+                        {logo ? <img src={logo} alt="" /> : p.name.slice(0, 1)}
+                      </span>
+                      <span className="provider-name">{p.name}</span>
+                    </div>
+                    <div className="provider-desc">{p.tagline}</div>
+                    {p.authNote === 'google-blocked' ? (
+                      <span className="provider-badge warn">Use Chrome for Google Sign-In</span>
+                    ) : p.id === 'duckai' ? (
+                      <span className="provider-badge">No login needed (free tier)</span>
+                    ) : (
+                      <span className="provider-badge">Use Email login (no Google SSO)</span>
+                    )}
+                  </button>
+                );
+              })}
 
               {state.customSites.map((s) => (
                 <button
@@ -729,6 +1589,7 @@ const CommandPaletteModal: React.FC<{ state: AppState }> = ({ state }) => {
       { id: 'act-scratch', label: 'Open Cross-AI Scratchpad / Answer Collector', meta: state.settings.hotkeys.scratchpad, run: () => window.forAll.openOverlay({ mode: 'scratchpad' }) },
       { id: 'act-hist', label: 'Open Clip & Snip History', meta: state.settings.hotkeys.history, run: () => window.forAll.openOverlay({ mode: 'history' }) },
       { id: 'act-snip', label: 'Snip Screen Region (with annotations)', meta: state.settings.hotkeys.snip, run: () => window.forAll.startSnip() },
+      { id: 'act-vault', label: `Open File Container (${state.vaultFiles?.length || 0} files)`, meta: 'Files', run: () => window.forAll.openOverlay({ mode: 'vault' }) },
       { id: 'act-prompts', label: 'Open Prompt Library', meta: state.settings.hotkeys.prompts, run: () => window.forAll.openOverlay({ mode: 'prompts' }) },
       { id: 'mode-single', label: 'Switch to Individual Tab Mode', meta: state.settings.hotkeys.modeSingle, run: () => window.forAll.switchModeQuick('single') },
       { id: 'mode-dual', label: 'Open Dual Tile Split (2 panes)', meta: state.settings.hotkeys.modeDual, run: () => window.forAll.switchModeQuick('dual') },
@@ -738,6 +1599,13 @@ const CommandPaletteModal: React.FC<{ state: AppState }> = ({ state }) => {
       { id: 'act-tabbar', label: state.tabBarCollapsed ? 'Show Upper Tab Bar' : 'Hide Upper Tab Bar', meta: 'Layout', run: () => window.forAll.toggleTabBar() },
       { id: 'act-lowend', label: `${state.settings.lowEndMode ? 'Disable' : 'Enable'} Low-End PC Optimization Mode`, meta: 'Performance', run: () => window.forAll.updateSettings({ lowEndMode: !state.settings.lowEndMode }) },
       { id: 'act-anim', label: `${state.settings.animations ? 'Disable' : 'Enable'} Fluid Animations`, meta: 'Performance', run: () => window.forAll.updateSettings({ animations: !state.settings.animations }) },
+      { id: 'act-mini', label: `${state.miniMode ? 'Exit' : 'Enter'} Mini Companion Window (Always on Top)`, meta: 'Window', run: () => window.forAll.toggleMiniMode() },
+      { id: 'act-syncscroll', label: `${state.syncScrollActive ? 'Disable' : 'Enable'} Sync Scroll Across Split Panes`, meta: 'Layout', run: () => window.forAll.toggleSyncScroll() },
+      { id: 'act-darkcss', label: 'Toggle Custom Dark CSS on Focused Pane', meta: 'Appearance', run: () => state.focusedInstanceId && window.forAll.toggleDarkCss(state.focusedInstanceId) },
+      { id: 'act-qtheme', label: 'Open Quick Theme Switcher', meta: 'Appearance', run: () => window.forAll.openOverlay({ mode: 'overflow-capsule', capsuleTab: 'themes', anchorRight: 40, anchorTop: state.tabBarCollapsed ? 44 : 84 }) },
+      { id: 'act-updates', label: `Check for OTA Updates (v${state.update?.currentVersion || ''})`, meta: 'Updates', run: () => window.forAll.openOverlay({ mode: 'settings', settingsTab: 'updates' }) },
+      { id: 'act-exp-md', label: 'Export Scratchpad as Markdown (.md)', meta: 'Scratchpad', run: () => window.forAll.exportScratchpadMarkdown() },
+      { id: 'act-backup', label: 'Run Local Backup Now', meta: 'Backup', run: () => window.forAll.runLocalBackupNow() },
       { id: 'act-hib', label: 'Hibernate Background Tabs (Free RAM)', meta: `${state.memory.totalAppMb} MB`, run: () => window.forAll.hibernateHiddenInstances() },
       { id: 'act-ide', label: 'Launch Antigravity IDE', meta: 'Local Tool', run: () => window.forAll.launchAntigravityIde(false) },
       { id: 'act-ide-dir', label: 'Open Folder in Antigravity IDE…', meta: 'Local Tool', run: () => window.forAll.launchAntigravityIde(true) },
@@ -755,18 +1623,12 @@ const CommandPaletteModal: React.FC<{ state: AppState }> = ({ state }) => {
       });
     }
 
-    for (const p of DEFAULT_PROVIDERS) {
+    for (const p of DEFAULT_PROVIDERS.filter((x) => x.authNote !== 'local-hub')) {
       list.push({
         id: `new-${p.id}`,
         label: `New Tab: ${p.name}`,
         meta: p.company,
-        run: () => {
-          if (p.authNote === 'local-hub') {
-            window.forAll.startAntigravityHub({ openTab: true });
-          } else {
-            window.forAll.createAiTab(p.id);
-          }
-        },
+        run: () => window.forAll.createAiTab(p.id),
       });
     }
 
@@ -782,7 +1644,7 @@ const CommandPaletteModal: React.FC<{ state: AppState }> = ({ state }) => {
   }, [query]);
 
   const execute = (item: (typeof items)[number]) => {
-    if (!['act-prompts', 'act-settings', 'act-snip', 'act-opt', 'act-scratch', 'act-hist'].includes(item.id)) {
+    if (!['act-prompts', 'act-settings', 'act-snip', 'act-vault', 'act-opt', 'act-scratch', 'act-hist', 'act-qtheme', 'act-updates'].includes(item.id)) {
       window.forAll.closeOverlay();
     }
     item.run();
@@ -840,9 +1702,12 @@ const PromptsModal: React.FC<{ state: AppState }> = ({ state }) => {
   const [newTitle, setNewTitle] = useState('');
   const [newCat, setNewCat] = useState('Custom');
   const [newTpl, setNewTpl] = useState('');
+  const [newVarKey, setNewVarKey] = useState('');
+  const [newVarVal, setNewVarVal] = useState('');
 
   const allPrompts = [...state.customPrompts, ...BUILTIN_PROMPTS];
   const filtered = cat === 'All' ? allPrompts : allPrompts.filter((p) => p.category === cat);
+  const promptVars = state.settings.promptVars || {};
 
   return (
     <div className="ov-backdrop" onClick={() => window.forAll.closeOverlay()}>
@@ -917,6 +1782,65 @@ const PromptsModal: React.FC<{ state: AppState }> = ({ state }) => {
             onChange={(e) => setFillText(e.target.value)}
           />
 
+          <div className="prompt-card" style={{ gap: 8 }}>
+            <div className="ov-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
+                <IconPromptVars size={14} /> Reusable Prompt Variables &amp; /slash Expansion
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                Type <code>/</code> in Broadcast Bar or Scratchpad Notes
+              </span>
+            </div>
+            <div className="var-chip-row">
+              {Object.entries(promptVars).map(([k, v]) => (
+                <span key={k} className="var-chip">
+                  <code>{`{{${k}}}`}</code> = {v}
+                  <button
+                    type="button"
+                    style={{ color: 'var(--text-muted)', fontSize: 12 }}
+                    title={`Remove {{${k}}}`}
+                    onClick={() => {
+                      const next = { ...promptVars };
+                      delete next[k];
+                      window.forAll.updateSettings({ promptVars: next });
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              <input
+                className="ov-input"
+                style={{ width: 92, height: 25, fontSize: 11.5 }}
+                placeholder="var name"
+                value={newVarKey}
+                onChange={(e) => setNewVarKey(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''))}
+              />
+              <input
+                className="ov-input"
+                style={{ width: 120, height: 25, fontSize: 11.5 }}
+                placeholder="value"
+                value={newVarVal}
+                onChange={(e) => setNewVarVal(e.target.value)}
+              />
+              <button
+                type="button"
+                className="ov-btn"
+                style={{ height: 25, padding: '0 8px', fontSize: 11 }}
+                onClick={() => {
+                  if (!newVarKey.trim() || !newVarVal.trim()) return;
+                  window.forAll.updateSettings({
+                    promptVars: { ...promptVars, [newVarKey.trim()]: newVarVal.trim() },
+                  });
+                  setNewVarKey('');
+                  setNewVarVal('');
+                }}
+              >
+                + Var
+              </button>
+            </div>
+          </div>
+
           <div className="cat-pills">
             {PROMPT_CATEGORIES.map((c) => (
               <button
@@ -931,12 +1855,17 @@ const PromptsModal: React.FC<{ state: AppState }> = ({ state }) => {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             {filtered.map((p) => {
-              const filled = fillPromptTemplate(p.template, fillText);
+              const filled = fillPromptTemplate(p.template, fillText, promptVars);
               return (
                 <div key={p.id} className="prompt-card">
                   <div className="ov-row" style={{ justifyContent: 'space-between' }}>
                     <strong>{p.title}</strong>
-                    <span className="provider-badge">{p.category}</span>
+                    <div className="ov-row" style={{ gap: 6 }}>
+                      <code style={{ fontSize: 10.5, color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
+                        /{getSlashSlug(p)}
+                      </code>
+                      <span className="provider-badge">{p.category}</span>
+                    </div>
                   </div>
                   <div className="prompt-card-preview">{p.template}</div>
                   <div className="ov-row" style={{ justifyContent: 'flex-end' }}>
@@ -1001,9 +1930,17 @@ const SlotPickerModal: React.FC<{ state: AppState; workspaceId: string; slotInde
                       window.forAll.closeOverlay();
                     }}
                   >
-                    <span className="provider-avatar" style={{ width: 14, height: 14, fontSize: 9, background: inst.accent }}>
-                      {inst.name.slice(0, 1)}
-                    </span>
+                    {(() => {
+                      const logo = getProviderLogo(inst.providerId);
+                      return (
+                        <span
+                          className={`provider-avatar ${logo ? 'has-logo' : ''} ${inst.providerId === 'codex' ? 'has-logo-codex' : ''}`}
+                          style={{ width: 15, height: 15, fontSize: 9, background: logo ? undefined : inst.accent }}
+                        >
+                          {logo ? <img src={logo} alt="" /> : inst.name.slice(0, 1)}
+                        </span>
+                      );
+                    })()}
                     {inst.name}
                     {alreadyAt >= 0 && alreadyAt !== slotIndex ? ` (Swap #${alreadyAt + 1})` : ''}
                   </button>
@@ -1015,29 +1952,31 @@ const SlotPickerModal: React.FC<{ state: AppState; workspaceId: string; slotInde
           <div>
             <div className="ov-section-label">Or Open a New AI Directly in This Slot</div>
             <div className="provider-grid">
-              {DEFAULT_PROVIDERS.map((p) => (
-                <button
-                  key={p.id}
-                  className="provider-card"
-                  onClick={async () => {
-                    if (p.authNote === 'local-hub') {
-                      const res = await window.forAll.startAntigravityHub({ openTab: false });
-                      if (!res.ok) return;
-                    }
-                    window.forAll.createAiTab(p.id, {
-                      assignWorkspaceSlot: { workspaceId: ws.id, slotIndex },
-                    });
-                    window.forAll.closeOverlay();
-                  }}
-                >
-                  <div className="provider-card-top">
-                    <span className="provider-avatar" style={{ background: p.accent }}>
-                      {p.name.slice(0, 1)}
-                    </span>
-                    <span className="provider-name">{p.name}</span>
-                  </div>
-                </button>
-              ))}
+              {DEFAULT_PROVIDERS.filter((p) => p.authNote !== 'local-hub').map((p) => {
+                const logo = getProviderLogo(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    className="provider-card"
+                    onClick={() => {
+                      window.forAll.createAiTab(p.id, {
+                        assignWorkspaceSlot: { workspaceId: ws.id, slotIndex },
+                      });
+                      window.forAll.closeOverlay();
+                    }}
+                  >
+                    <div className="provider-card-top">
+                      <span
+                        className={`provider-avatar ${logo ? 'has-logo' : ''} ${p.id === 'codex' ? 'has-logo-codex' : ''}`}
+                        style={logo ? undefined : { background: p.accent }}
+                      >
+                        {logo ? <img src={logo} alt="" /> : p.name.slice(0, 1)}
+                      </span>
+                      <span className="provider-name">{p.name}</span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1047,15 +1986,21 @@ const SlotPickerModal: React.FC<{ state: AppState; workspaceId: string; slotInde
 };
 
 /* ── 6. Mihon/Tachiyomi-style Tabbed Settings Modal ── */
-type SettingsTab = 'appearance' | 'performance' | 'hotkeys' | 'optimizer' | 'workspaces';
+type SettingsTab = 'appearance' | 'performance' | 'hotkeys' | 'optimizer' | 'workspaces' | 'updates';
 
 const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
-  const [tab, setTab] = useState<SettingsTab>('appearance');
+  const [tab, setTab] = useState<SettingsTab>(state.overlay.settingsTab || 'appearance');
+  const [repoDraft, setRepoDraft] = useState(state.settings.updateRepo || 'Piedusty/For-All');
+
+  useEffect(() => {
+    if (state.overlay.settingsTab) setTab(state.overlay.settingsTab);
+  }, [state.overlay.settingsTab]);
   const [recordingId, setRecordingId] = useState<HotkeyActionId | null>(null);
   const [hotkeyNotice, setHotkeyNotice] = useState('');
   const [siteName, setSiteName] = useState('');
   const [siteUrl, setSiteUrl] = useState('');
   const [presetName, setPresetName] = useState('');
+  const [presetPrompt, setPresetPrompt] = useState('');
   const [renamingPresetId, setRenamingPresetId] = useState<string | null>(null);
   const [renamingPresetVal, setRenamingPresetVal] = useState('');
   const skipPresetBlurRef = useRef(false);
@@ -1165,6 +2110,15 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
             >
               <IconLayout mode="quad" size={14} /> Workspaces & Sites
             </button>
+            <button
+              className={`settings-nav-btn ${tab === 'updates' ? 'active' : ''}`}
+              onClick={() => setTab('updates')}
+            >
+              <IconUpdate /> Updates
+              {(state.update?.status === 'available' || state.update?.status === 'ready') && (
+                <span className="nav-update-badge">New</span>
+              )}
+            </button>
           </nav>
 
           <div className="settings-pane">
@@ -1250,6 +2204,39 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                       })
                     }
                   />
+                </div>
+
+                <div>
+                  <div className="ov-section-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <IconPin size={12} /> Toolbar Tools (Pinned vs Sliding Capsule)
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {(ALL_TOOLBAR_TOOL_IDS as readonly ToolbarToolId[]).map((toolId) => {
+                      const pinnedList = state.settings.toolbarPinnedIds?.length
+                        ? state.settings.toolbarPinnedIds
+                        : [...DEFAULT_TOOLBAR_PINNED_IDS];
+                      const isPinned = pinnedList.includes(toolId);
+                      const meta = TOOLBAR_TOOL_META[toolId];
+                      return (
+                        <div key={toolId} className="pin-tool-row">
+                          <span style={{ fontSize: 12.5 }}>{meta.label}</span>
+                          <button
+                            type="button"
+                            className={`pin-tool-btn ${isPinned ? 'pinned' : ''}`}
+                            onClick={() => {
+                              const next = isPinned
+                                ? pinnedList.filter((x) => x !== toolId)
+                                : [...pinnedList, toolId];
+                              window.forAll.updateSettings({ toolbarPinnedIds: next });
+                            }}
+                          >
+                            <IconPin size={11} />
+                            {isPinned ? 'Pinned on Bar' : 'In Capsule'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </>
             )}
@@ -1385,6 +2372,36 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                       <option value={30}>After 30 minutes</option>
                       <option value={60}>After 60 minutes</option>
                     </select>
+                  </div>
+
+                  <div style={{ padding: '10px 0', borderBottom: '1px solid var(--border)' }}>
+                    <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                      <IconHibernateShield size={14} /> Auto-Hibernate Shield (Keep-Awake)
+                    </div>
+                    <div className="setting-desc" style={{ marginBottom: 8 }}>
+                      Protected providers never sleep during auto-hibernate or manual RAM sweeps
+                    </div>
+                    <div className="shield-chip-grid">
+                      {DEFAULT_PROVIDERS.map((p) => {
+                        const list = state.settings.neverHibernateProviderIds || [];
+                        const active = list.includes(p.id);
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`cat-pill ${active ? 'active' : ''}`}
+                            onClick={() => {
+                              const next = active
+                                ? list.filter((x) => x !== p.id)
+                                : [...list, p.id];
+                              window.forAll.updateSettings({ neverHibernateProviderIds: next });
+                            }}
+                          >
+                            {active ? '🛡 ' : ''}{p.name}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   <div className="setting-row">
@@ -1607,23 +2624,39 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
 
                 {activeWs && (
                   <div>
-                    <div className="ov-section-label">Save Active Workspace Preset</div>
-                    <div className="ov-row">
+                    <div className="ov-section-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <IconProfileDeck size={12} /> Save Active Workspace Profile (Layout + Zoom + Prompt)
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div className="ov-row">
+                        <input
+                          className="ov-input"
+                          placeholder={`Profile name (e.g. ${activeWs.name})`}
+                          value={presetName}
+                          onChange={(e) => setPresetName(e.target.value)}
+                        />
+                        <button
+                          className="ov-btn primary"
+                          onClick={() => {
+                            window.forAll.saveWorkspacePreset(
+                              activeWs.id,
+                              presetName || activeWs.name,
+                              presetPrompt
+                            );
+                            setPresetName('');
+                            setPresetPrompt('');
+                          }}
+                        >
+                          <IconProfileDeck size={13} /> Save Profile
+                        </button>
+                      </div>
                       <input
                         className="ov-input"
-                        placeholder={`Preset name (e.g. ${activeWs.name})`}
-                        value={presetName}
-                        onChange={(e) => setPresetName(e.target.value)}
+                        style={{ height: 30, fontSize: 12 }}
+                        placeholder="Optional pinned starter prompt (auto-copied when loading this profile)"
+                        value={presetPrompt}
+                        onChange={(e) => setPresetPrompt(e.target.value)}
                       />
-                      <button
-                        className="ov-btn primary"
-                        onClick={() => {
-                          window.forAll.saveWorkspacePreset(activeWs.id, presetName || activeWs.name);
-                          setPresetName('');
-                        }}
-                      >
-                        Save Preset
-                      </button>
                     </div>
                   </div>
                 )}
@@ -1759,8 +2792,36 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                 </div>
 
                 <div>
-                  <div className="ov-section-label">Backup & Google Sign-In Fallback</div>
-                  <div className="ov-row" style={{ flexWrap: 'wrap' }}>
+                  <div className="ov-section-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <IconAutoBackup size={12} /> Local Auto-Backup &amp; Google Sign-In Fallback
+                  </div>
+                  <div className="setting-row" style={{ paddingTop: 0 }}>
+                    <div>
+                      <div className="setting-title">Daily Automatic Local Backup</div>
+                      <div className="setting-desc">
+                        Keeps last 7 daily JSON backups of prompts, sites, profiles &amp; notes (no cookies)
+                        {state.lastBackupAt
+                          ? ` · Last: ${new Date(state.lastBackupAt).toLocaleDateString()} (${state.backupCount || 0} saved)`
+                          : ' · No backup yet'}
+                      </div>
+                    </div>
+                    <Toggle
+                      label="Daily Local Auto-Backup"
+                      on={state.settings.autoBackupEnabled ?? true}
+                      onToggle={() =>
+                        window.forAll.updateSettings({
+                          autoBackupEnabled: !(state.settings.autoBackupEnabled ?? true),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="ov-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
+                    <button className="ov-btn primary" onClick={() => window.forAll.runLocalBackupNow()}>
+                      <IconAutoBackup size={13} /> Backup Now
+                    </button>
+                    <button className="ov-btn" onClick={() => window.forAll.openBackupsFolder()}>
+                      Open Backups Folder
+                    </button>
                     <button className="ov-btn" onClick={() => window.forAll.exportConfig()}>
                       Export JSON
                     </button>
@@ -1797,6 +2858,160 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                 )}
               </>
             )}
+
+            {tab === 'updates' && (() => {
+              const upd = state.update;
+              const statusLabel =
+                upd.status === 'checking'
+                  ? 'Checking GitHub Releases…'
+                  : upd.status === 'up-to-date'
+                    ? 'You are on the latest version'
+                    : upd.status === 'available'
+                      ? `Update v${upd.latestVersion} available!`
+                      : upd.status === 'downloading'
+                        ? `Downloading update… ${upd.downloadProgress}%`
+                        : upd.status === 'ready'
+                          ? `v${upd.latestVersion} ready to install`
+                          : upd.status === 'error'
+                            ? `Check failed: ${upd.error || 'Network error'}`
+                            : 'Click Check for Updates to query GitHub Releases';
+
+              const statusTone =
+                upd.status === 'available' || upd.status === 'ready'
+                  ? 'good'
+                  : upd.status === 'error'
+                    ? 'warn'
+                    : '';
+
+              return (
+                <>
+                  <div className="settings-heading">Over-the-Air (OTA) Updates</div>
+
+                  <div className="update-card">
+                    <div className="ov-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontSize: 14, fontWeight: 600 }}>
+                          For All <span style={{ color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>v{upd.currentVersion}</span>
+                        </div>
+                        <div className={`setting-desc ${statusTone ? `update-status-${statusTone}` : ''}`}>
+                          {statusLabel}
+                          {upd.lastCheckedAt
+                            ? ` · Checked ${new Date(upd.lastCheckedAt).toLocaleTimeString()}`
+                            : ''}
+                        </div>
+                      </div>
+                      <span className="provider-badge">
+                        {upd.latestVersion ? `Latest: v${upd.latestVersion}` : upd.repo}
+                      </span>
+                    </div>
+
+                    {upd.status === 'downloading' && (
+                      <div className="update-progress" role="progressbar" aria-valuenow={upd.downloadProgress} aria-valuemin={0} aria-valuemax={100}>
+                        <div className="update-progress-fill" style={{ width: `${upd.downloadProgress}%` }} />
+                      </div>
+                    )}
+
+                    {upd.assetName && (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        Package: <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>{upd.assetName}</code>
+                        {upd.assetSizeBytes ? ` · ${(upd.assetSizeBytes / (1024 * 1024)).toFixed(1)} MB` : ''}
+                      </div>
+                    )}
+
+                    <div className="ov-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="ov-btn primary"
+                        disabled={upd.status === 'checking' || upd.status === 'downloading'}
+                        onClick={() => window.forAll.checkForUpdates(repoDraft)}
+                      >
+                        <IconUpdate size={13} />
+                        {upd.status === 'checking' ? 'Checking…' : 'Check for Updates'}
+                      </button>
+
+                      {upd.status === 'available' && upd.assetDownloadUrl && (
+                        <button
+                          type="button"
+                          className="ov-btn primary"
+                          onClick={() => window.forAll.downloadUpdate()}
+                        >
+                          <IconMarkdownExport size={13} /> Download v{upd.latestVersion}
+                        </button>
+                      )}
+
+                      {upd.status === 'ready' && (
+                        <button
+                          type="button"
+                          className="ov-btn primary"
+                          onClick={() => window.forAll.installUpdate()}
+                        >
+                          <IconCheck size={13} /> Install &amp; Restart
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="ov-btn"
+                        onClick={() => window.forAll.openReleasePage()}
+                      >
+                        <IconExternal size={13} /> Open Release Page
+                      </button>
+                    </div>
+                  </div>
+
+                  {upd.releaseNotes && (
+                    <div>
+                      <div className="ov-section-label">Release Notes ({upd.releaseName || `v${upd.latestVersion}`})</div>
+                      <ReleaseNotesView markdown={upd.releaseNotes} />
+                    </div>
+                  )}
+
+                  <div className="setting-row">
+                    <div>
+                      <div className="setting-title">Auto-Check for Updates on Startup</div>
+                      <div className="setting-desc">
+                        Quietly checks GitHub Releases 8s after launch and notifies you if a newer build exists
+                      </div>
+                    </div>
+                    <Toggle
+                      label="Auto-Check for Updates"
+                      on={state.settings.autoCheckUpdates ?? true}
+                      onToggle={() =>
+                        window.forAll.updateSettings({
+                          autoCheckUpdates: !(state.settings.autoCheckUpdates ?? true),
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <div className="ov-section-label">Update Source Repository (GitHub owner/repo)</div>
+                    <div className="ov-row">
+                      <input
+                        className="ov-input"
+                        placeholder="Piedusty/For-All"
+                        value={repoDraft}
+                        onChange={(e) => setRepoDraft(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="ov-btn"
+                        onClick={() =>
+                          window.forAll.updateSettings({
+                            updateRepo: repoDraft.trim() || 'Piedusty/For-All',
+                          })
+                        }
+                      >
+                        Save Source
+                      </button>
+                    </div>
+                    <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      Windows downloads <code>For-All-Setup-*.exe</code> with SHA-256 verification when published. Linux updates <code>~/.local/opt/for-all</code> from <code>For-All-*-linux-x64.tar.gz</code> (or launches <code>.AppImage</code> / opens <code>.deb</code> folder).
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       </div>
@@ -1927,6 +3142,7 @@ const HistoryModal: React.FC<{ state: AppState }> = ({ state }) => {
 /* ── 8. Cross-AI Scratchpad / Answer Collector ── */
 const ScratchpadModal: React.FC<{ state: AppState }> = ({ state }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [diffMode, setDiffMode] = useState(false);
   const [synthAi, setSynthAi] = useState(
     state.settings.optimizerProviderId && state.settings.optimizerProviderId !== 'gemini'
       ? state.settings.optimizerProviderId
@@ -1935,6 +3151,50 @@ const ScratchpadModal: React.FC<{ state: AppState }> = ({ state }) => {
   const [notes, setNotes] = useState(state.scratchpadNotes || '');
   const [manualTitle, setManualTitle] = useState('');
   const [manualBody, setManualBody] = useState('');
+
+  const allPrompts = useMemo(
+    () => [...state.customPrompts, ...BUILTIN_PROMPTS],
+    [state.customPrompts]
+  );
+  const noteSlashMatches = useMemo(
+    () => matchSlashPrompts(notes, allPrompts),
+    [notes, allPrompts]
+  );
+
+  const compareCards = useMemo(() => {
+    const picked = selectedIds.length >= 2
+      ? state.scratchpadCards.filter((c) => selectedIds.includes(c.id))
+      : state.scratchpadCards.slice(0, 3);
+    return picked.slice(0, 3);
+  }, [selectedIds, state.scratchpadCards]);
+
+  const splitForDiff = (content: string): string[] => {
+    const lines = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 1 && lines[0].length > 110) {
+      return lines[0]
+        .split(/(?<=[.!?])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    return lines;
+  };
+
+  const sharedLineSet = useMemo(() => {
+    if (compareCards.length < 2) return new Set<string>();
+    const counts = new Map<string, number>();
+    for (const c of compareCards) {
+      const seen = new Set(splitForDiff(c.content).map((l) => l.toLowerCase()));
+      for (const l of seen) counts.set(l, (counts.get(l) || 0) + 1);
+    }
+    const out = new Set<string>();
+    for (const [line, cnt] of counts.entries()) {
+      if (cnt >= 2) out.add(line);
+    }
+    return out;
+  }, [compareCards]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -1947,9 +3207,24 @@ const ScratchpadModal: React.FC<{ state: AppState }> = ({ state }) => {
       <div className="ov-modal" onClick={(e) => e.stopPropagation()}>
         <div className="ov-head">
           <div className="ov-title">
-            <IconNote size={16} /> Cross-AI Scratchpad & Answer Collector
+            <IconNote size={16} /> Cross-AI Scratchpad &amp; Answer Collector
           </div>
           <div className="ov-row">
+            <button
+              className={`ov-btn ${diffMode ? 'primary' : ''}`}
+              disabled={state.scratchpadCards.length < 2}
+              title="Compare 2–3 answers side by side locally"
+              onClick={() => setDiffMode((v) => !v)}
+            >
+              <IconDiffView size={13} /> Diff
+            </button>
+            <button
+              className="ov-btn"
+              title="Export Scratchpad cards & notes as Markdown"
+              onClick={() => window.forAll.exportScratchpadMarkdown()}
+            >
+              <IconMarkdownExport size={13} /> Export .md
+            </button>
             <button
               className="ov-btn primary"
               onClick={() => window.forAll.captureClipboardToScratchpad()}
@@ -1963,6 +3238,43 @@ const ScratchpadModal: React.FC<{ state: AppState }> = ({ state }) => {
         </div>
 
         <div className="ov-body">
+          {diffMode && compareCards.length >= 2 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="ov-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                <span className="ov-section-label" style={{ marginBottom: 0 }}>
+                  Side-by-Side Answer Diff ({compareCards.length} cards · green = shared, amber = unique)
+                </span>
+                <button className="ov-btn" onClick={() => setDiffMode(false)}>
+                  Close Diff
+                </button>
+              </div>
+              <div className="diff-grid">
+                {compareCards.map((c) => (
+                  <div key={c.id} className="diff-col">
+                    <div className="ov-row" style={{ gap: 6 }}>
+                      <span
+                        className="provider-badge"
+                        style={{ borderColor: c.accent, color: c.accent }}
+                      >
+                        {c.sourceAi}
+                      </span>
+                      <strong style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {c.title}
+                      </strong>
+                    </div>
+                    {splitForDiff(c.content).map((line, i) => {
+                      const shared = sharedLineSet.has(line.toLowerCase());
+                      return (
+                        <div key={i} className={`diff-line ${shared ? 'shared' : 'unique'}`}>
+                          {line}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="ov-row" style={{ flexWrap: 'wrap', justifyContent: 'space-between' }}>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               Copy answers from ChatGPT, Claude, or Perplexity, click <strong>+ Pin Clipboard</strong>, then synthesize them in one AI.
@@ -2065,11 +3377,30 @@ const ScratchpadModal: React.FC<{ state: AppState }> = ({ state }) => {
           )}
 
           <div>
-            <div className="ov-section-label">Freeform Scratchpad Notes (Auto-Saved)</div>
+            <div className="ov-section-label">Freeform Scratchpad Notes (Auto-Saved · Type / for Prompts)</div>
+            {noteSlashMatches.length > 0 && (
+              <div className="slash-notes-strip">
+                {noteSlashMatches.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="cat-pill active"
+                    style={{ height: 22, padding: '0 8px', fontSize: 11, fontFamily: 'var(--font-mono)' }}
+                    onClick={() => {
+                      const next = expandSlashPrompt(notes, p, state.settings.promptVars);
+                      setNotes(next);
+                      window.forAll.updateScratchpadNotes(next);
+                    }}
+                  >
+                    /{getSlashSlug(p)}
+                  </button>
+                ))}
+              </div>
+            )}
             <textarea
               className="ov-textarea"
               style={{ minHeight: 90 }}
-              placeholder="Draft ideas, compare conclusions, or jot down follow-up questions..."
+              placeholder="Draft ideas, compare conclusions, or type /summarize to expand a prompt..."
               value={notes}
               onChange={(e) => {
                 setNotes(e.target.value);

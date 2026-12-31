@@ -36,7 +36,11 @@ export const ToastApp: React.FC = () => {
         <button
           className="float-toast-action"
           onClick={() => {
-            window.forAll.openInChrome(toast.actionUrl!);
+            if (toast.actionUrl === 'internal:updates') {
+              window.forAll.openOverlay({ mode: 'settings', settingsTab: 'updates' });
+            } else {
+              window.forAll.openInChrome(toast.actionUrl!);
+            }
             window.forAll.dismissToast();
           }}
         >

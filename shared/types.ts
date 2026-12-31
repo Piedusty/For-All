@@ -4,6 +4,17 @@ import type { ThemeAppearance, ThemeVariant } from './themes';
 
 export type LayoutMode = 'dual' | 'triple-cols' | 'triple-main-right' | 'quad';
 
+export type ToolbarToolId =
+  | 'optimizer'
+  | 'scratchpad'
+  | 'history'
+  | 'prompts'
+  | 'snip'
+  | 'vault'
+  | 'commandPalette'
+  | 'quickTheme'
+  | 'miniCompanion';
+
 export type ThemeId = ThemeVariant;
 export type { ThemeAppearance, ThemeVariant, HotkeyMap, OptimizerMode };
 
@@ -59,6 +70,7 @@ export interface AiInstance {
   canGoForward: boolean;
   lastActiveAt: number;
   googleLoginBlocked?: boolean;
+  darkCss?: boolean;
   memoryMb?: number;
 }
 
@@ -96,6 +108,29 @@ export interface SnipHistoryItem {
   thumbDataUrl: string;
 }
 
+export type VaultFileCategory = 'image' | 'doc' | 'code' | 'other';
+
+export interface VaultFileItem {
+  id: string;
+  originalName: string;
+  storedName: string;
+  filePath: string;
+  ext: string;
+  sizeBytes: number;
+  category: VaultFileCategory;
+  tags?: string;
+  createdAt: number;
+}
+
+export interface VaultPreviewData {
+  kind: 'image' | 'pdf' | 'text' | 'binary';
+  dataUrl?: string;
+  fileUrl?: string;
+  text?: string;
+  truncated?: boolean;
+  mime?: string;
+}
+
 export interface ScratchpadCard {
   id: string;
   title: string;
@@ -113,6 +148,8 @@ export interface SavedWorkspacePreset {
   layout: LayoutMode;
   providerIds: (string | null)[];
   ratios: SplitRatios;
+  zoomFactors?: Record<string, number>;
+  pinnedPrompt?: string;
 }
 
 export interface PromptItem {
@@ -142,6 +179,40 @@ export interface AppSettings {
   optimizerProviderId: string;
   optimizerMode: OptimizerMode;
   optimizerCustomRule: string;
+  toolbarPinnedIds: ToolbarToolId[];
+  neverHibernateProviderIds: string[];
+  broadcastAutoSend: boolean;
+  promptVars: Record<string, string>;
+  autoBackupEnabled: boolean;
+  autoCheckUpdates: boolean;
+  updateRepo: string;
+}
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'error';
+
+export interface UpdateState {
+  status: UpdateStatus;
+  currentVersion: string;
+  repo: string;
+  latestVersion?: string;
+  releaseName?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+  assetName?: string;
+  assetSizeBytes?: number;
+  assetDownloadUrl?: string;
+  downloadProgress: number;
+  downloadedPath?: string;
+  lastCheckedAt?: number;
+  error?: string;
 }
 
 export type DividerId =
@@ -165,6 +236,8 @@ export type OverlayMode =
   | 'scratchpad'
   | 'settings'
   | 'slot-picker'
+  | 'overflow-capsule'
+  | 'vault'
   | 'snip';
 
 export interface OverlayPayload {
@@ -175,6 +248,11 @@ export interface OverlayPayload {
   snipDataUrl?: string;
   snipWidth?: number;
   snipHeight?: number;
+  anchorRight?: number;
+  anchorTop?: number;
+  initialText?: string;
+  capsuleTab?: 'tools' | 'themes';
+  settingsTab?: 'appearance' | 'performance' | 'hotkeys' | 'optimizer' | 'workspaces' | 'updates';
 }
 
 export interface MemorySnapshot {
@@ -203,6 +281,7 @@ export interface AppState {
   customPrompts: PromptItem[];
   recentPrompts: string[];
   snipHistory: SnipHistoryItem[];
+  vaultFiles: VaultFileItem[];
   scratchpadCards: ScratchpadCard[];
   scratchpadNotes: string;
   settings: AppSettings;
@@ -221,6 +300,11 @@ export interface AppState {
   useSystemFrame: boolean;
   traySupported: boolean;
   isCrostini: boolean;
+  syncScrollActive: boolean;
+  miniMode: boolean;
+  lastBackupAt?: number;
+  backupCount?: number;
+  update: UpdateState;
 }
 
 export interface Rect {
@@ -269,7 +353,7 @@ export interface ForAllBridge {
   assignSlot: (workspaceId: string, slotIndex: number, instanceId: string | null) => Promise<void>;
   swapSlots: (workspaceId: string, slotA: number, slotB: number) => Promise<void>;
   promoteInstanceToSingle: (instanceId: string) => Promise<void>;
-  saveWorkspacePreset: (workspaceId: string, name: string) => Promise<void>;
+  saveWorkspacePreset: (workspaceId: string, name: string, pinnedPrompt?: string) => Promise<void>;
   renameWorkspacePreset: (presetId: string, name: string) => Promise<void>;
   deleteWorkspacePreset: (presetId: string) => Promise<void>;
   toggleWorkspaceLock: (workspaceId: string) => Promise<void>;
@@ -305,7 +389,7 @@ export interface ForAllBridge {
   setBroadcastTargets: (ids: string[]) => Promise<void>;
   copyPrompt: (text: string) => Promise<void>;
   pastePromptToActive: (text: string) => Promise<void>;
-  broadcastPaste: (text: string, targetIds: string[]) => Promise<{ pastedCount: number }>;
+  broadcastPaste: (text: string, targetIds: string[], autoSend?: boolean) => Promise<{ pastedCount: number }>;
   sendToOptimizerAi: (metaPrompt: string, providerId: string) => Promise<void>;
   setHotkeyRecording: (active: boolean) => void;
   saveCustomPrompt: (prompt: Omit<PromptItem, 'id' | 'builtin'> & { id?: string }) => Promise<void>;
@@ -321,12 +405,35 @@ export interface ForAllBridge {
   saveSnipHistoryItem: (id: string) => Promise<{ ok: boolean; path?: string }>;
   deleteSnipHistoryItem: (id: string) => Promise<void>;
   clearSnipHistory: () => Promise<void>;
+  // File Container / Vault
+  uploadVaultFiles: () => Promise<{ ok: boolean; count: number }>;
+  addVaultFilePaths: (paths: string[]) => Promise<{ ok: boolean; count: number }>;
+  updateVaultFileTags: (id: string, tags: string) => Promise<void>;
+  pasteVaultFile: (id: string, mode: 'file' | 'text', targetProviderId?: string) => Promise<{ ok: boolean }>;
+  revealVaultFile: (id: string) => Promise<void>;
+  copyVaultFilePath: (id: string) => Promise<void>;
+  openVaultFolder: () => Promise<void>;
+  readVaultPreview: (id: string) => Promise<VaultPreviewData | null>;
+  openVaultFileExternal: (id: string) => Promise<void>;
+  deleteVaultFile: (id: string) => Promise<void>;
+  getPathForFile: (file: File) => string;
   // Cross-AI Scratchpad
   addScratchpadCard: (card: Omit<ScratchpadCard, 'id' | 'createdAt'>) => Promise<void>;
   captureClipboardToScratchpad: () => Promise<boolean>;
   deleteScratchpadCard: (id: string) => Promise<void>;
   updateScratchpadNotes: (text: string) => Promise<void>;
   synthesizeScratchpad: (providerId: string, cardIds?: string[]) => Promise<void>;
+  exportScratchpadMarkdown: () => Promise<{ ok: boolean; path?: string }>;
+  toggleSyncScroll: (active?: boolean) => Promise<void>;
+  toggleMiniMode: (enabled?: boolean) => Promise<void>;
+  toggleDarkCss: (instanceId: string) => Promise<void>;
+  runLocalBackupNow: () => Promise<{ ok: boolean; path?: string }>;
+  openBackupsFolder: () => Promise<void>;
+  checkForUpdates: (repoOverride?: string) => Promise<UpdateState>;
+  downloadUpdate: () => Promise<UpdateState>;
+  installUpdate: () => Promise<{ ok: boolean; message: string }>;
+  openReleasePage: () => Promise<void>;
+  onUpdateChanged: (cb: (update: UpdateState) => void) => () => void;
   // Real Low-End RAM Optimization
   optimizeMemoryNow: () => Promise<{ freedMb: number; hibernatedCount: number; afterMb: number }>;
   // Custom Sites & Settings

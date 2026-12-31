@@ -1,19 +1,24 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { LAYOUT_SLOT_COUNT } from '../../shared/constants';
+import { ALL_TOOLBAR_TOOL_IDS, DEFAULT_TOOLBAR_PINNED_IDS, LAYOUT_SLOT_COUNT } from '../../shared/constants';
 import { computeWorkspaceLayout, getSingleViewportRect } from '../../shared/layout';
+import { BUILTIN_PROMPTS, expandSlashPrompt, getSlashSlug, matchSlashPrompts } from '../../shared/prompts';
 import { DEFAULT_PROVIDERS } from '../../shared/providers';
 import {
   AiInstance,
   AppState,
   SplitRatios,
+  ToolbarToolId,
   WorkspaceTopTab,
 } from '../../shared/types';
 import {
+  IconAudioEQ,
   IconBack,
   IconBook,
   IconBroadcast,
+  IconChevronOverflow,
   IconClose,
   IconCommand,
+  IconDarkCss,
   IconExpand,
   IconExternal,
   IconForAll,
@@ -22,16 +27,21 @@ import {
   IconHome,
   IconLayout,
   IconLock,
+  IconMiniCompanion,
   IconMoon,
   IconNote,
   IconPlus,
+  IconQuickTheme,
   IconReload,
   IconScissors,
   IconSettings,
   IconSparkle,
   IconSwap,
+  IconSyncScroll,
+  IconVault,
   IconVolume,
 } from '../shared/Icons';
+import { getProviderLogo } from '../shared/providerLogos';
 import { useThemeVars } from '../shared/useThemeVars';
 
 export const ShellApp: React.FC = () => {
@@ -63,6 +73,7 @@ export const ShellApp: React.FC = () => {
   const brandGlyphRef = useRef<HTMLSpanElement>(null);
   const navGroupRef = useRef<HTMLDivElement>(null);
   const urlBarRef = useRef<HTMLFormElement>(null);
+  const overflowBtnRef = useRef<HTMLButtonElement>(null);
   const barAnimsRef = useRef<Animation[]>([]);
   const barAnimTimerRef = useRef<number | null>(null);
   const prevTabBarCollapsedRef = useRef<boolean | null>(null);
@@ -100,11 +111,15 @@ export const ShellApp: React.FC = () => {
       setSize(sz);
     });
     const unRatios = window.forAll.onLiveRatios(setLiveRatios);
+    const unUpdate = window.forAll.onUpdateChanged((upd) => {
+      setState((prev) => (prev ? { ...prev, update: upd } : prev));
+    });
     return () => {
       unState();
       unMem();
       unSize();
       unRatios();
+      unUpdate();
     };
   }, []);
 
@@ -399,6 +414,28 @@ export const ShellApp: React.FC = () => {
     }
   };
 
+  const allPrompts = useMemo(
+    () => (state ? [...state.customPrompts, ...BUILTIN_PROMPTS] : []),
+    [state?.customPrompts]
+  );
+
+  const slashMatches = useMemo(
+    () => matchSlashPrompts(broadcastDraft, allPrompts),
+    [broadcastDraft, allPrompts]
+  );
+
+  const backgroundAudioInst = useMemo(() => {
+    if (!state) return undefined;
+    const vis = new Set<string>();
+    if (activeTab?.kind === 'single') vis.add(activeTab.instanceId);
+    else if (activeTab?.kind === 'workspace') {
+      for (const id of activeTab.slotInstanceIds.slice(0, LAYOUT_SLOT_COUNT[activeTab.layout])) {
+        if (id) vis.add(id);
+      }
+    }
+    return state.instances.find((i) => i.audioPlaying && !vis.has(i.id));
+  }, [state, activeTab]);
+
   if (!state) return null;
 
   const isWs = activeTab?.kind === 'workspace';
@@ -414,7 +451,146 @@ export const ShellApp: React.FC = () => {
     const clean = broadcastDraft.trim();
     if (!clean) return;
     const targets = state.broadcastTargets.filter((id) => visibleIds.includes(id));
-    await window.forAll.broadcastPaste(clean, targets.length ? targets : visibleIds);
+    await window.forAll.broadcastPaste(
+      clean,
+      targets.length ? targets : visibleIds,
+      state.settings.broadcastAutoSend
+    );
+  };
+
+  const pinnedIds = (state.settings.toolbarPinnedIds?.length
+    ? state.settings.toolbarPinnedIds
+    : [...DEFAULT_TOOLBAR_PINNED_IDS]
+  ).filter((id): id is ToolbarToolId =>
+    (ALL_TOOLBAR_TOOL_IDS as readonly string[]).includes(id)
+  );
+
+  const toggleOverflowCapsule = () => {
+    if (state.overlay.mode === 'overflow-capsule') {
+      window.forAll.closeOverlay();
+      return;
+    }
+    const r = overflowBtnRef.current?.getBoundingClientRect();
+    const anchorRight = r ? Math.max(8, Math.round(window.innerWidth - r.right)) : 40;
+    const anchorTop = r ? Math.round(r.bottom + 6) : state.tabBarCollapsed ? 44 : 84;
+    window.forAll.openOverlay({
+      mode: 'overflow-capsule',
+      anchorRight,
+      anchorTop,
+      capsuleTab: 'tools',
+    });
+  };
+
+  const renderPinnedToolBtn = (toolId: ToolbarToolId) => {
+    switch (toolId) {
+      case 'optimizer':
+        return (
+          <button
+            key={toolId}
+            className="tb-btn"
+            title={`Prompt Optimizer (${state.settings.hotkeys.promptOptimizer})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'optimizer' })}
+          >
+            <IconSparkle />
+          </button>
+        );
+      case 'scratchpad':
+        return (
+          <button
+            key={toolId}
+            className="tb-btn"
+            title={`Cross-AI Scratchpad (${state.settings.hotkeys.scratchpad})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'scratchpad' })}
+          >
+            <IconNote />
+          </button>
+        );
+      case 'history':
+        return (
+          <button
+            key={toolId}
+            className="tb-btn"
+            title={`Clip & Snip History (${state.settings.hotkeys.history})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'history' })}
+          >
+            <IconHistory />
+          </button>
+        );
+      case 'prompts':
+        return (
+          <button
+            key={toolId}
+            className="tb-btn"
+            title={`Prompt Library (${state.settings.hotkeys.prompts})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'prompts' })}
+          >
+            <IconBook />
+          </button>
+        );
+      case 'snip':
+        return (
+          <button
+            key={toolId}
+            className="tb-btn"
+            title={`Snip Screen (${state.settings.hotkeys.snip})`}
+            onClick={() => window.forAll.startSnip()}
+          >
+            <IconScissors />
+          </button>
+        );
+      case 'vault':
+        return (
+          <button
+            key={toolId}
+            className={`tb-btn ${state.overlay.mode === 'vault' ? 'active' : ''}`}
+            title="File Container — store & paste documents to any AI"
+            onClick={() => window.forAll.openOverlay({ mode: 'vault' })}
+          >
+            <IconVault />
+          </button>
+        );
+      case 'commandPalette':
+        return (
+          <button
+            key={toolId}
+            className="tb-btn"
+            title={`Command Palette (${state.settings.hotkeys.commandPalette})`}
+            onClick={() => window.forAll.openOverlay({ mode: 'command-palette' })}
+          >
+            <IconCommand />
+          </button>
+        );
+      case 'quickTheme':
+        return (
+          <button
+            key={toolId}
+            className="tb-btn"
+            title="Quick Theme Switcher"
+            onClick={() => {
+              const r = overflowBtnRef.current?.getBoundingClientRect();
+              window.forAll.openOverlay({
+                mode: 'overflow-capsule',
+                anchorRight: r ? Math.max(8, Math.round(window.innerWidth - r.right)) : 40,
+                anchorTop: r ? Math.round(r.bottom + 6) : state.tabBarCollapsed ? 44 : 84,
+                capsuleTab: 'themes',
+              });
+            }}
+          >
+            <IconQuickTheme />
+          </button>
+        );
+      case 'miniCompanion':
+        return (
+          <button
+            key={toolId}
+            className={`tb-btn ${state.miniMode ? 'active' : ''}`}
+            title={state.miniMode ? 'Expand from Mini Companion' : 'Mini Companion Mode (Always on Top)'}
+            onClick={() => window.forAll.toggleMiniMode()}
+          >
+            <IconMiniCompanion />
+          </button>
+        );
+    }
   };
 
   const renderWinControls = (compact = false) => (
@@ -456,7 +632,7 @@ export const ShellApp: React.FC = () => {
 
   return (
     <div
-      className={`shell-root ${state.tabBarCollapsed ? 'tab-bar-collapsed' : ''} ${barAnimating ? 'is-bar-animating' : ''}`}
+      className={`shell-root ${state.tabBarCollapsed ? 'tab-bar-collapsed' : ''} ${state.miniMode ? 'mini-mode' : ''} ${barAnimating ? 'is-bar-animating' : ''}`}
     >
       {/* ── Unclipped App Icon (∀ hops into toolbar & flips to A when hiding the upper bar) ── */}
       <button
@@ -529,30 +705,38 @@ export const ShellApp: React.FC = () => {
                       }
                     }}
                   >
-                    <div
-                      className="tab-icon"
-                      style={{
-                        background:
-                          inst.faviconUrl && !brokenFavicons[inst.faviconUrl]
-                            ? 'transparent'
-                            : inst.accent,
-                      }}
-                    >
-                      {inst.faviconUrl && !brokenFavicons[inst.faviconUrl] ? (
-                        <img
-                          src={inst.faviconUrl}
-                          alt=""
-                          onError={() =>
-                            setBrokenFavicons((prev) => ({
-                              ...prev,
-                              [inst.faviconUrl!]: true,
-                            }))
-                          }
-                        />
-                      ) : (
-                        inst.name.slice(0, 1).toUpperCase()
-                      )}
-                    </div>
+                    {(() => {
+                      const fallbackLogo = getProviderLogo(inst.providerId);
+                      const imgSrc =
+                        inst.faviconUrl && !brokenFavicons[inst.faviconUrl]
+                          ? inst.faviconUrl
+                          : fallbackLogo;
+                      return (
+                        <div
+                          className={`tab-icon ${imgSrc && imgSrc === fallbackLogo ? 'has-logo' : ''} ${inst.providerId === 'codex' ? 'has-logo-codex' : ''}`}
+                          style={{
+                            background: imgSrc ? undefined : inst.accent,
+                          }}
+                        >
+                          {imgSrc ? (
+                            <img
+                              src={imgSrc}
+                              alt=""
+                              onError={() => {
+                                if (inst.faviconUrl && imgSrc === inst.faviconUrl) {
+                                  setBrokenFavicons((prev) => ({
+                                    ...prev,
+                                    [inst.faviconUrl!]: true,
+                                  }));
+                                }
+                              }}
+                            />
+                          ) : (
+                            inst.name.slice(0, 1).toUpperCase()
+                          )}
+                        </div>
+                      );
+                    })()}
                     <span className="tab-title">{inst.lastTitle || inst.name}</span>
                     {inst.hibernated && <span className="tab-sleep-dot" title="Hibernated (click to wake)" />}
                     {inst.audioPlaying && (
@@ -838,6 +1022,13 @@ export const ShellApp: React.FC = () => {
                 <IconLock locked={activeWs.locked} size={13} />
               </button>
               <button
+                className={`tb-btn ${state.syncScrollActive ? 'active' : ''}`}
+                title={state.syncScrollActive ? 'Disable Sync Scroll' : 'Sync Scroll Across Split Panes'}
+                onClick={() => window.forAll.toggleSyncScroll()}
+              >
+                <IconSyncScroll />
+              </button>
+              <button
                 className={`tb-btn ${state.broadcastOpen ? 'active' : ''}`}
                 title={`Broadcast Prompt Bar (${state.settings.hotkeys.broadcast})`}
                 onClick={() => window.forAll.toggleBroadcastBar()}
@@ -846,48 +1037,30 @@ export const ShellApp: React.FC = () => {
               </button>
             </>
           )}
+          {pinnedIds.map((id) => renderPinnedToolBtn(id))}
           <button
-            className="tb-btn"
-            title={`Prompt Optimizer (${state.settings.hotkeys.promptOptimizer})`}
-            onClick={() => window.forAll.openOverlay({ mode: 'optimizer' })}
+            ref={overflowBtnRef}
+            className={`tb-btn tb-overflow-trig ${state.overlay.mode === 'overflow-capsule' ? 'active' : ''}`}
+            aria-expanded={state.overlay.mode === 'overflow-capsule'}
+            title="More Tools (Scratchpad, Library, History, Commands, Themes, Mini)"
+            onClick={toggleOverflowCapsule}
           >
-            <IconSparkle />
+            <IconChevronOverflow />
           </button>
-          <button
-            className="tb-btn"
-            title={`Cross-AI Scratchpad (${state.settings.hotkeys.scratchpad})`}
-            onClick={() => window.forAll.openOverlay({ mode: 'scratchpad' })}
-          >
-            <IconNote />
-          </button>
-          <button
-            className="tb-btn"
-            title={`Clip & Snip History (${state.settings.hotkeys.history})`}
-            onClick={() => window.forAll.openOverlay({ mode: 'history' })}
-          >
-            <IconHistory />
-          </button>
-          <button
-            className="tb-btn"
-            title={`Prompt Library (${state.settings.hotkeys.prompts})`}
-            onClick={() => window.forAll.openOverlay({ mode: 'prompts' })}
-          >
-            <IconBook />
-          </button>
-          <button
-            className="tb-btn"
-            title={`Snip Screen (${state.settings.hotkeys.snip})`}
-            onClick={() => window.forAll.startSnip()}
-          >
-            <IconScissors />
-          </button>
-          <button
-            className="tb-btn"
-            title={`Command Palette (${state.settings.hotkeys.commandPalette})`}
-            onClick={() => window.forAll.openOverlay({ mode: 'command-palette' })}
-          >
-            <IconCommand />
-          </button>
+          {backgroundAudioInst && (
+            <button
+              type="button"
+              className={`tb-btn audio-bg-badge ${backgroundAudioInst.muted ? '' : 'active'}`}
+              title={`Playing in background: ${backgroundAudioInst.lastTitle || backgroundAudioInst.name} — click to switch`}
+              onClick={() => window.forAll.promoteInstanceToSingle(backgroundAudioInst.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                window.forAll.navAction(backgroundAudioInst.id, 'toggleMute');
+              }}
+            >
+              <IconAudioEQ size={13} />
+            </button>
+          )}
           {activeTab?.kind === 'single' && zoomFlashPct !== null && (
             <span className="zoom-flash-pill" aria-live="polite">
               {zoomFlashPct}%
@@ -909,12 +1082,29 @@ export const ShellApp: React.FC = () => {
                   : `${state.memory.privateTotalMb || state.memory.totalAppMb} MB`}
             </button>
           )}
+          {state.miniMode && (
+            <button
+              type="button"
+              className="tb-btn active"
+              title="Expand back from Mini Companion Mode"
+              onClick={() => window.forAll.toggleMiniMode(false)}
+            >
+              <IconExpand size={13} />
+            </button>
+          )}
           <button
-            className="tb-btn"
-            title="Settings & Themes"
+            className="tb-btn tb-settings-btn"
+            title={
+              state.update?.status === 'available' || state.update?.status === 'ready'
+                ? `Settings, Themes & Update v${state.update.latestVersion} available!`
+                : 'Settings, Themes & Updates'
+            }
             onClick={() => window.forAll.openOverlay({ mode: 'settings' })}
           >
             <IconSettings />
+            {(state.update?.status === 'available' || state.update?.status === 'ready') && (
+              <span className="tb-update-dot" aria-label="Update available" />
+            )}
           </button>
         </div>
         {!state.useSystemFrame && state.tabBarCollapsed && renderWinControls(true)}
@@ -1127,6 +1317,16 @@ export const ShellApp: React.FC = () => {
                         <IconExpand size={11} />
                       </button>
                       <button
+                        className={`tile-action ${inst.darkCss ? 'active' : ''}`}
+                        title={inst.darkCss ? 'Disable Dark CSS override' : 'Force Dark CSS override'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.forAll.toggleDarkCss(inst.id);
+                        }}
+                      >
+                        <IconDarkCss size={11} />
+                      </button>
+                      <button
                         className="tile-action"
                         title="Hibernate pane to save RAM"
                         onClick={(e) => {
@@ -1286,20 +1486,58 @@ export const ShellApp: React.FC = () => {
             );
           })}
         </div>
-        <input
-          className="broadcast-input"
-          placeholder="Type one prompt → copies & pastes into focused chat boxes (you click Send)..."
-          value={broadcastDraft}
-          onChange={(e) => setBroadcastDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              handleBroadcastSend();
-            }
-          }}
-        />
+        <div className="broadcast-input-wrap">
+          {isWs && state.broadcastOpen && slashMatches.length > 0 && (
+            <div className="slash-suggest-strip">
+              {slashMatches.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="slash-chip"
+                  title={p.description}
+                  onClick={() =>
+                    setBroadcastDraft(expandSlashPrompt(broadcastDraft, p, state.settings.promptVars))
+                  }
+                >
+                  /{getSlashSlug(p)}
+                </button>
+              ))}
+            </div>
+          )}
+          <input
+            className="broadcast-input"
+            placeholder="Type one prompt (or /slash template) → pastes into selected panes..."
+            value={broadcastDraft}
+            onChange={(e) => setBroadcastDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Tab' && slashMatches.length > 0) {
+                e.preventDefault();
+                setBroadcastDraft(
+                  expandSlashPrompt(broadcastDraft, slashMatches[0], state.settings.promptVars)
+                );
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleBroadcastSend();
+              }
+            }}
+          />
+        </div>
+        <button
+          type="button"
+          className={`broadcast-chip ${state.settings.broadcastAutoSend ? 'on' : ''}`}
+          title="When ON, presses Enter automatically after pasting into each pane"
+          onClick={() =>
+            window.forAll.updateSettings({
+              broadcastAutoSend: !state.settings.broadcastAutoSend,
+            })
+          }
+        >
+          Auto-Send: {state.settings.broadcastAutoSend ? 'On' : 'Off'}
+        </button>
         <button className="primary-btn" onClick={handleBroadcastSend}>
-          <IconBroadcast size={12} /> Paste to Selected
+          <IconBroadcast size={12} /> {state.settings.broadcastAutoSend ? 'Paste & Send' : 'Paste to Selected'}
         </button>
         <button
           className="tb-btn"

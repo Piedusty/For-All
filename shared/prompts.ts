@@ -77,10 +77,60 @@ export const BUILTIN_PROMPTS: PromptItem[] = [
 
 export const PROMPT_CATEGORIES = ['All', 'Writing', 'Coding', 'Productivity', 'Learning', 'Strategy', 'Custom'] as const;
 
-export function fillPromptTemplate(template: string, inputText = ''): string {
-  const clean = (inputText || '').trim();
-  if (!clean) {
-    return template.replace(/\{\{input\}\}|\{\{selection\}\}|\{\{page\}\}/g, '[Paste text here]');
+export function extractTemplateVars(template: string): string[] {
+  const found = new Set<string>();
+  const re = /\{\{([a-zA-Z0-9_-]+)\}\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(template))) {
+    const key = m[1];
+    if (!['input', 'selection', 'page'].includes(key)) {
+      found.add(key);
+    }
   }
-  return template.replace(/\{\{input\}\}|\{\{selection\}\}|\{\{page\}\}/g, () => clean);
+  return [...found];
+}
+
+export function getSlashSlug(prompt: PromptItem): string {
+  return prompt.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 22);
+}
+
+export function matchSlashPrompts(text: string, allPrompts: PromptItem[]): PromptItem[] {
+  const m = text.match(/(?:^|\s)\/([a-z0-9_-]*)$/i);
+  if (!m) return [];
+  const q = m[1].toLowerCase();
+  return allPrompts
+    .filter((p) => {
+      const slug = getSlashSlug(p);
+      return !q || slug.includes(q) || p.title.toLowerCase().includes(q);
+    })
+    .slice(0, 6);
+}
+
+export function fillPromptTemplate(
+  template: string,
+  inputText = '',
+  vars: Record<string, string> = {}
+): string {
+  const clean = (inputText || '').trim();
+  let out = !clean
+    ? template.replace(/\{\{input\}\}|\{\{selection\}\}|\{\{page\}\}/g, '[Paste text here]')
+    : template.replace(/\{\{input\}\}|\{\{selection\}\}|\{\{page\}\}/g, () => clean);
+  out = out.replace(/\{\{([a-zA-Z0-9_-]+)\}\}/g, (match, key: string) => {
+    const val = vars[key];
+    return typeof val === 'string' && val.trim() ? val.trim() : match;
+  });
+  return out;
+}
+
+export function expandSlashPrompt(
+  text: string,
+  prompt: PromptItem,
+  vars: Record<string, string> = {}
+): string {
+  const expanded = fillPromptTemplate(prompt.template, '', vars);
+  return text.replace(/(^|\s)\/[a-z0-9_-]*$/i, `$1${expanded}`);
 }

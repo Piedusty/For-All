@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   AppSettings,
   AppState,
@@ -42,8 +42,8 @@ const bridge: ForAllBridge = {
     ipcRenderer.invoke('workspace:swapSlots', workspaceId, slotA, slotB),
   promoteInstanceToSingle: (instanceId: string) =>
     ipcRenderer.invoke('workspace:promoteSingle', instanceId),
-  saveWorkspacePreset: (workspaceId: string, name: string) =>
-    ipcRenderer.invoke('preset:save', workspaceId, name),
+  saveWorkspacePreset: (workspaceId: string, name: string, pinnedPrompt?: string) =>
+    ipcRenderer.invoke('preset:save', workspaceId, name, pinnedPrompt),
   renameWorkspacePreset: (presetId: string, name: string) =>
     ipcRenderer.invoke('preset:rename', presetId, name),
   deleteWorkspacePreset: (presetId: string) => ipcRenderer.invoke('preset:delete', presetId),
@@ -88,8 +88,8 @@ const bridge: ForAllBridge = {
   setBroadcastTargets: (ids: string[]) => ipcRenderer.invoke('broadcast:targets', ids),
   copyPrompt: (text: string) => ipcRenderer.invoke('prompt:copy', text),
   pastePromptToActive: (text: string) => ipcRenderer.invoke('prompt:pasteActive', text),
-  broadcastPaste: (text: string, targetIds: string[]) =>
-    ipcRenderer.invoke('prompt:broadcastPaste', text, targetIds),
+  broadcastPaste: (text: string, targetIds: string[], autoSend?: boolean) =>
+    ipcRenderer.invoke('prompt:broadcastPaste', text, targetIds, autoSend),
   sendToOptimizerAi: (metaPrompt: string, providerId: string) =>
     ipcRenderer.invoke('optimizer:sendToAi', metaPrompt, providerId),
   setHotkeyRecording: (active: boolean) => ipcRenderer.send('hotkeys:recording', active),
@@ -113,12 +113,46 @@ const bridge: ForAllBridge = {
   saveSnipHistoryItem: (id: string) => ipcRenderer.invoke('history:saveSnip', id),
   deleteSnipHistoryItem: (id: string) => ipcRenderer.invoke('history:deleteSnip', id),
   clearSnipHistory: () => ipcRenderer.invoke('history:clearSnips'),
+  // File Container / Vault
+  uploadVaultFiles: () => ipcRenderer.invoke('vault:upload'),
+  addVaultFilePaths: (paths: string[]) => ipcRenderer.invoke('vault:addPaths', paths),
+  updateVaultFileTags: (id: string, tags: string) => ipcRenderer.invoke('vault:updateTags', id, tags),
+  pasteVaultFile: (id: string, mode: 'file' | 'text', targetProviderId?: string) =>
+    ipcRenderer.invoke('vault:paste', id, mode, targetProviderId),
+  revealVaultFile: (id: string) => ipcRenderer.invoke('vault:reveal', id),
+  copyVaultFilePath: (id: string) => ipcRenderer.invoke('vault:copyPath', id),
+  openVaultFolder: () => ipcRenderer.invoke('vault:openFolder'),
+  readVaultPreview: (id: string) => ipcRenderer.invoke('vault:readPreview', id),
+  openVaultFileExternal: (id: string) => ipcRenderer.invoke('vault:openExternal', id),
+  deleteVaultFile: (id: string) => ipcRenderer.invoke('vault:delete', id),
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
   addScratchpadCard: (card) => ipcRenderer.invoke('scratchpad:add', card),
   captureClipboardToScratchpad: () => ipcRenderer.invoke('scratchpad:captureClipboard'),
   deleteScratchpadCard: (id: string) => ipcRenderer.invoke('scratchpad:delete', id),
   updateScratchpadNotes: (text: string) => ipcRenderer.invoke('scratchpad:notes', text),
   synthesizeScratchpad: (providerId: string, cardIds?: string[]) =>
     ipcRenderer.invoke('scratchpad:synthesize', providerId, cardIds),
+  exportScratchpadMarkdown: () => ipcRenderer.invoke('scratchpad:exportMarkdown'),
+  toggleSyncScroll: (active?: boolean) => ipcRenderer.invoke('workspace:toggleSyncScroll', active),
+  toggleMiniMode: (enabled?: boolean) => ipcRenderer.invoke('window:toggleMiniMode', enabled),
+  toggleDarkCss: (instanceId: string) => ipcRenderer.invoke('instance:toggleDarkCss', instanceId),
+  runLocalBackupNow: () => ipcRenderer.invoke('backup:runNow'),
+  openBackupsFolder: () => ipcRenderer.invoke('backup:openFolder'),
+  checkForUpdates: (repoOverride?: string) => ipcRenderer.invoke('update:check', repoOverride),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  openReleasePage: () => ipcRenderer.invoke('update:openRelease'),
+  onUpdateChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, snap: Parameters<typeof cb>[0]) => cb(snap);
+    ipcRenderer.on('update:changed', listener);
+    return () => ipcRenderer.removeListener('update:changed', listener);
+  },
   optimizeMemoryNow: () => ipcRenderer.invoke('memory:optimizeNow'),
   // Custom Sites & Settings
   saveCustomSite: (site: Omit<CustomSite, 'id' | 'category'> & { id?: string }) =>

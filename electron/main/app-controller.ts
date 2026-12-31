@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { execFile } from 'child_process';
+import { pathToFileURL } from 'url';
 import {
   app,
   BaseWindow,
@@ -52,6 +54,8 @@ import {
   SplitRatios,
   ToastNotice,
   TopTab,
+  VaultFileCategory,
+  VaultFileItem,
   WorkspaceTopTab,
 } from '../../shared/types';
 import { isCrostiniLinux, isWaylandOzone } from './linux-env';
@@ -60,7 +64,224 @@ import { MemoryGuard } from './memory-guard';
 import { PersistedData, PersistenceStore } from './persistence-store';
 import { openUrlInChromeApp, SessionRegistry } from './session-registry';
 import { SnipService } from './snip-service';
+import { UpdateService } from './update-service';
 import { ViewPool } from './view-pool';
+
+const SYNC_SCROLL_INSTALL_JS = `(() => {
+  if (window.__faSyncScroll && window.__faSyncScroll.ver === 4) return true;
+  if (window.__faSyncScroll && typeof window.__faSyncScroll.cleanup === 'function') {
+    window.__faSyncScroll.cleanup();
+  }
+  const EXCLUDED_SELECTOR = 'nav, aside, [role="navigation"], [role="listbox"], [role="menu"], pre, code, textarea, select';
+  function isExcluded(el) {
+    try { return Boolean(el && el.closest && el.closest(EXCLUDED_SELECTOR)); } catch { return false; }
+  }
+  function isMainScroller(el) {
+    if (!el) return false;
+    if (el === document.scrollingElement || el === document.documentElement || el === document.body) {
+      return el.scrollHeight > el.clientHeight + 24;
+    }
+    if (isExcluded(el)) return false;
+    if (el.clientHeight < Math.max(120, window.innerHeight * 0.35)) return false;
+    if (el.clientWidth < Math.max(180, window.innerWidth * 0.32)) return false;
+    if (el.scrollHeight <= el.clientHeight + 24) return false;
+    const oy = getComputedStyle(el).overflowY;
+    return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+  }
+  function findPrimaryScroller() {
+    let best = null;
+    let bestScore = 0;
+    const se = document.scrollingElement;
+    if (se && se.scrollHeight > se.clientHeight + 24) {
+      best = se;
+      bestScore = se.clientWidth * se.clientHeight * 0.65;
+    }
+    const stack = [document.body];
+    let seen = 0;
+    while (stack.length && seen < 1800) {
+      const node = stack.pop();
+      if (!node) continue;
+      seen++;
+      if (isMainScroller(node)) {
+        const area = node.clientWidth * node.clientHeight;
+        // Prefer wide centered chat thread containers over narrow side panes
+        const rect = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+        const centeredBonus = rect && rect.left + rect.width / 2 > window.innerWidth * 0.28 && rect.left + rect.width / 2 < window.innerWidth * 0.78 ? 1.35 : 0.85;
+        const score = area * (node.clientWidth > window.innerWidth * 0.45 ? 1.4 : 0.9) * centeredBonus;
+        if (score > bestScore) { best = node; bestScore = score; }
+      }
+      const ch = node.children;
+      if (ch) { for (let i = 0; i < ch.length; i++) stack.push(ch[i]); }
+      if (node.shadowRoot && node.shadowRoot.children) {
+        const sc = node.shadowRoot.children;
+        for (let i = 0; i < sc.length; i++) stack.push(sc[i]);
+      }
+    }
+    return best || document.scrollingElement || document.documentElement;
+  }
+  const nowMono = () => performance.timeOrigin + performance.now();
+  const st = {
+    ver: 4,
+    writeUntil: 0,
+    lastUserInputAt: 0,
+    lastEl: null,
+    lastScrollTop: 0,
+    lastScrollHeight: 0,
+    pendingDelta: 0,
+    lastTs: 0,
+    targetEl: null,
+    goalPos: 0,
+    curPos: 0,
+    rafId: 0,
+    lastFrameAt: 0,
+    cleanup: null,
+    addDelta: null,
+    takeDelta: null,
+    cancelGlide: null,
+  };
+  const markInput = (ev) => {
+    if (ev && ev.type === 'keydown') {
+      const k = ev.key;
+      if (!['ArrowDown','ArrowUp','PageDown','PageUp',' ','Home','End'].includes(k)) return;
+    }
+    st.lastUserInputAt = Date.now();
+  };
+  st.cancelGlide = () => {
+    if (st.rafId) {
+      cancelAnimationFrame(st.rafId);
+      st.rafId = 0;
+    }
+    st.lastFrameAt = 0;
+  };
+  const stepGlide = (now) => {
+    st.rafId = 0;
+    const el = st.targetEl && document.contains(st.targetEl) ? st.targetEl : findPrimaryScroller();
+    if (!el) return;
+    const max = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (st.goalPos > max) st.goalPos = max;
+    if (st.goalPos < 0) st.goalPos = 0;
+    const dt = st.lastFrameAt ? Math.min(48, Math.max(4, now - st.lastFrameAt)) : 16.6;
+    st.lastFrameAt = now;
+    const diff = st.goalPos - st.curPos;
+    if (Math.abs(diff) < 0.75) {
+      st.curPos = st.goalPos;
+      st.writeUntil = Date.now() + 90;
+      const finalTop = Math.round(st.goalPos);
+      if (typeof el.scrollTo === 'function') el.scrollTo({ top: finalTop, behavior: 'instant' });
+      else el.scrollTop = finalTop;
+      st.lastScrollTop = el.scrollTop;
+      st.lastScrollHeight = el.scrollHeight;
+      st.lastFrameAt = 0;
+      return;
+    }
+    const alpha = 1 - Math.exp(-dt / 42);
+    st.curPos += diff * alpha;
+    st.writeUntil = Date.now() + 90;
+    if (typeof el.scrollTo === 'function') el.scrollTo({ top: st.curPos, behavior: 'instant' });
+    else el.scrollTop = st.curPos;
+    st.lastScrollTop = el.scrollTop;
+    st.lastScrollHeight = el.scrollHeight;
+    st.rafId = requestAnimationFrame(stepGlide);
+  };
+  const onScroll = (ev) => {
+    if (Date.now() < st.writeUntil) return;
+    const t = ev.target;
+    const el = t === document || t === window ? (document.scrollingElement || document.documentElement) : t;
+    if (!isMainScroller(el)) return;
+    const curTop = el.scrollTop;
+    const curH = el.scrollHeight;
+    // Reset baseline when switching containers so no huge bogus delta fires
+    if (st.lastEl !== el) {
+      st.lastEl = el;
+      st.lastScrollTop = curTop;
+      st.lastScrollHeight = curH;
+      st.curPos = curTop;
+      st.goalPos = curTop;
+      return;
+    }
+    const delta = curTop - st.lastScrollTop;
+    st.lastScrollTop = curTop;
+    st.lastScrollHeight = curH;
+    // Only relay real user scrolls (wheel/trackpad/touch/scrollbar-drag/key), never AI streaming auto-scroll
+    if (Date.now() - st.lastUserInputAt > 1400) return;
+    if (Math.abs(delta) < 0.5 || Math.abs(delta) > el.clientHeight * 3) return;
+    st.cancelGlide();
+    st.curPos = curTop;
+    st.goalPos = curTop;
+    st.pendingDelta += delta;
+    st.lastTs = nowMono();
+  };
+  st.addDelta = (deltaPx) => {
+    if (typeof deltaPx !== 'number' || !Number.isFinite(deltaPx) || Math.abs(deltaPx) < 0.5) return false;
+    let target = st.lastEl && document.contains(st.lastEl) && isMainScroller(st.lastEl) ? st.lastEl : null;
+    if (!target) target = findPrimaryScroller();
+    if (!target) return false;
+    const max = Math.max(0, target.scrollHeight - target.clientHeight);
+    if (max <= 0) return false;
+    st.lastEl = target;
+    st.targetEl = target;
+    if (!st.rafId) {
+      st.curPos = target.scrollTop;
+      st.goalPos = target.scrollTop;
+    }
+    st.goalPos = Math.max(0, Math.min(max, st.goalPos + deltaPx));
+    st.lastScrollTop = target.scrollTop;
+    st.lastScrollHeight = target.scrollHeight;
+    if (!st.rafId) {
+      st.lastFrameAt = 0;
+      st.rafId = requestAnimationFrame(stepGlide);
+    }
+    return true;
+  };
+  st.takeDelta = () => {
+    const d = st.pendingDelta;
+    const ts = st.lastTs;
+    st.pendingDelta = 0;
+    return { delta: d, ts };
+  };
+  st.cleanup = () => {
+    st.cancelGlide();
+    document.removeEventListener('scroll', onScroll, { capture: true });
+    document.removeEventListener('wheel', markInput, { capture: true });
+    document.removeEventListener('touchstart', markInput, { capture: true });
+    document.removeEventListener('touchmove', markInput, { capture: true });
+    document.removeEventListener('pointerdown', markInput, { capture: true });
+    document.removeEventListener('keydown', markInput, { capture: true });
+    delete window.__faSyncScroll;
+  };
+  document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+  document.addEventListener('wheel', markInput, { capture: true, passive: true });
+  document.addEventListener('touchstart', markInput, { capture: true, passive: true });
+  document.addEventListener('touchmove', markInput, { capture: true, passive: true });
+  document.addEventListener('pointerdown', markInput, { capture: true, passive: true });
+  document.addEventListener('keydown', markInput, { capture: true, passive: true });
+  window.__faSyncScroll = st;
+  return true;
+})()`;
+
+const SYNC_SCROLL_POLL_JS = `(() => {
+  if (!window.__faSyncScroll || window.__faSyncScroll.ver !== 4) return null;
+  return window.__faSyncScroll.takeDelta();
+})()`;
+
+const VAULT_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico']);
+const VAULT_DOC_EXTS = new Set(['.pdf', '.doc', '.docx', '.odt', '.rtf', '.txt', '.md', '.csv', '.xls', '.xlsx', '.ppt', '.pptx', '.epub']);
+const VAULT_CODE_EXTS = new Set(['.js', '.ts', '.tsx', '.jsx', '.py', '.java', '.go', '.rs', '.c', '.cpp', '.h', '.cs', '.rb', '.php', '.sh', '.bash', '.ps1', '.bat', '.json', '.yaml', '.yml', '.toml', '.xml', '.html', '.css', '.scss', '.sql', '.env', '.ini', '.log']);
+const VAULT_TEXT_READ_EXTS = new Set(['.txt', '.md', '.csv', ...VAULT_CODE_EXTS]);
+
+function classifyVaultCategory(ext: string): VaultFileCategory {
+  const e = ext.toLowerCase();
+  if (VAULT_IMAGE_EXTS.has(e)) return 'image';
+  if (VAULT_CODE_EXTS.has(e)) return 'code';
+  if (VAULT_DOC_EXTS.has(e)) return 'doc';
+  return 'other';
+}
+
+const SYNC_SCROLL_CLEANUP_JS = `(() => {
+  if (window.__faSyncScroll && typeof window.__faSyncScroll.cleanup === 'function') {
+    window.__faSyncScroll.cleanup();
+  }
+})()`;
 
 function makeId(prefix: string): string {
   return `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
@@ -102,6 +323,8 @@ export class AppController {
   private snip = new SnipService();
   private localTools = new LocalIntegrations();
   private memoryGuard = new MemoryGuard();
+  private updater!: UpdateService;
+  private updateCheckTimer: NodeJS.Timeout | null = null;
 
   private data: PersistedData;
   private lowEndActiveAtBoot: boolean;
@@ -150,6 +373,14 @@ export class AppController {
   private readonly traySupported = !isCrostiniLinux();
   private lastSnipTriggerAt = 0;
   private snipInFlight = false;
+  private syncScrollActive = false;
+  private syncScrollTimer: NodeJS.Timeout | null = null;
+  private syncScrollSeenTs = new Map<string, number>();
+  private syncScrollBusy = false;
+  private syncScrollLastActiveAt = 0;
+  private miniMode = false;
+  private preMiniBounds: Rect | null = null;
+  private preMiniTabCollapsed = false;
 
   constructor(store: PersistenceStore, lowEndActiveAtBoot = false) {
     this.store = store;
@@ -304,6 +535,9 @@ export class AppController {
       onZoomStep: (id, direction) => {
         this.runNavAction(id, direction === 'in' ? 'zoomIn' : 'zoomOut');
       },
+      onSendSelection: (sourceId, text, target) => {
+        this.handleSendSelection(sourceId, text, target);
+      },
       onBeforeInputEvent: (input, event) => {
         this.handleShortcut(input, event);
       },
@@ -333,6 +567,32 @@ export class AppController {
     this.syncGlobalHotkeys();
     this.restartMemoryGuard();
     this.hibernateCheckTimer = setInterval(() => this.runAutoHibernation(), 45_000);
+    if (this.data.settings.autoBackupEnabled) {
+      this.store.runBackup(this.data, false);
+    }
+    this.updater = new UpdateService((snap) => {
+      if (this.shellView && !this.shellView.webContents.isDestroyed()) {
+        this.shellView.webContents.send('update:changed', snap);
+      }
+      if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
+        this.overlayView.webContents.send('update:changed', snap);
+      }
+    });
+    if (this.data.settings.autoCheckUpdates) {
+      this.updateCheckTimer = setTimeout(async () => {
+        this.updateCheckTimer = null;
+        if (this.win.isDestroyed()) return;
+        const res = await this.updater.check(this.data.settings.updateRepo, true);
+        if (res.status === 'available' && res.latestVersion) {
+          this.showToast(
+            `Update v${res.latestVersion} is available for For All.`,
+            'info',
+            'View Update',
+            'internal:updates'
+          );
+        }
+      }, 8_000);
+    }
   }
 
   private createTray(iconPath?: string): void {
@@ -499,12 +759,13 @@ export class AppController {
       const beforePids = new Set(this.viewPool.getActivePids().map((p) => p.pid));
       const beforeMb = before.privateTotalMb || before.totalAppMb;
 
-      // 1. Hibernate all hidden/background AI views + sweep any orphaned views in ViewPool
+      // 1. Hibernate all hidden/background AI views (respecting Auto-Hibernate Shield) + sweep orphans
       const visible = this.getVisibleInstanceIds();
+      const shielded = new Set(this.data.settings.neverHibernateProviderIds || []);
       let hibernatedCount = 0;
       const disposedPids: number[] = [];
       for (const inst of this.data.instances) {
-        if (!visible.has(inst.id)) {
+        if (!visible.has(inst.id) && !shielded.has(inst.providerId)) {
           const existingView = this.viewPool.get(inst.id);
           if (existingView && !existingView.webContents.isDestroyed()) {
             const pid = existingView.webContents.getOSProcessId();
@@ -520,7 +781,11 @@ export class AppController {
           }
         }
       }
-      hibernatedCount += this.viewPool.disposeAllExcept(visible);
+      const keepPoolIds = new Set<string>(visible);
+      for (const inst of this.data.instances) {
+        if (shielded.has(inst.providerId)) keepPoolIds.add(inst.id);
+      }
+      hibernatedCount += this.viewPool.disposeAllExcept(keepPoolIds);
 
       // 2. Destroy hidden overlay renderer (keep toastView alive if we're about to show the result toast immediately!)
       if (this.overlay.mode === 'none') {
@@ -831,6 +1096,8 @@ export class AppController {
       if (this.overlayIdleTimer) clearTimeout(this.overlayIdleTimer);
       if (this.toastIdleTimer) clearTimeout(this.toastIdleTimer);
       if (this.hibernateCheckTimer) clearInterval(this.hibernateCheckTimer);
+      if (this.syncScrollTimer) clearTimeout(this.syncScrollTimer);
+      if (this.updateCheckTimer) clearTimeout(this.updateCheckTimer);
       if (this.toastTimer) clearTimeout(this.toastTimer);
       if (this.tray) {
         this.tray.destroy();
@@ -849,6 +1116,17 @@ export class AppController {
 
   private saveWindowBounds(): void {
     if (this.win.isDestroyed()) return;
+    if (this.miniMode) {
+      // Never persist the temporary 440x640 Mini Companion bounds as the main window size
+      if (this.preMiniBounds) {
+        this.data.windowBounds = {
+          ...this.preMiniBounds,
+          maximized: false,
+        };
+        this.schedulePersist(400);
+      }
+      return;
+    }
     const maximized = this.win.isMaximized() || this.manualMaximized;
     const b: { x?: number; y?: number; width: number; height: number } = maximized
       ? this.data.windowBounds ||
@@ -932,6 +1210,7 @@ export class AppController {
       customPrompts: this.data.customPrompts,
       recentPrompts: this.data.recentPrompts,
       snipHistory,
+      vaultFiles: this.data.vaultFiles,
       scratchpadCards: this.data.scratchpadCards,
       scratchpadNotes: this.data.scratchpadNotes,
       settings: this.data.settings,
@@ -950,6 +1229,17 @@ export class AppController {
       useSystemFrame: this.useSystemFrame,
       traySupported: this.traySupported,
       isCrostini: this.isCrostini,
+      syncScrollActive: this.syncScrollActive,
+      miniMode: this.miniMode,
+      ...this.store.getBackupInfo(),
+      update: this.updater
+        ? this.updater.getState()
+        : {
+            status: 'idle',
+            currentVersion: app.getVersion(),
+            repo: this.data.settings.updateRepo || 'Piedusty/For-All',
+            downloadProgress: 0,
+          },
     };
   }
 
@@ -1306,9 +1596,15 @@ export class AppController {
     if (!mins || mins <= 0) return;
     const cutoff = Date.now() - mins * 60_000;
     const visible = this.getVisibleInstanceIds();
+    const shielded = new Set(this.data.settings.neverHibernateProviderIds || []);
     let changed = false;
     for (const inst of this.data.instances) {
-      if (!visible.has(inst.id) && !inst.hibernated && inst.lastActiveAt < cutoff) {
+      if (
+        !visible.has(inst.id) &&
+        !shielded.has(inst.providerId) &&
+        !inst.hibernated &&
+        inst.lastActiveAt < cutoff
+      ) {
         if (this.viewPool.has(inst.id)) {
           this.viewPool.disposeView(inst.id);
         }
@@ -1465,6 +1761,226 @@ export class AppController {
     const idx = this.data.topTabs.findIndex((t) => t.id === this.data.activeTopTabId);
     const next = (idx + delta + len) % len;
     this.activateTopTab(this.data.topTabs[next].id);
+  }
+
+  private handleSendSelection(sourceId: string, text: string, target: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    const source = this.findInstance(sourceId);
+    const sourceAi = source?.name || 'AI';
+    const accent = source?.accent || '#f3ad90';
+
+    if (target === 'scratchpad') {
+      this.data.scratchpadCards.unshift({
+        id: makeId('card'),
+        title: `${sourceAi} · ${clean.slice(0, 38).replace(/\s+/g, ' ')}`,
+        sourceAi,
+        accent,
+        content: clean,
+        createdAt: Date.now(),
+      });
+      this.data.scratchpadCards = this.data.scratchpadCards.slice(0, 40);
+      this.showToast(`Pinned selection from ${sourceAi} to Scratchpad.`, 'success');
+      this.pushState();
+      this.schedulePersist();
+      return;
+    }
+
+    if (target === 'optimizer') {
+      this.openOverlay({ mode: 'optimizer', initialText: clean });
+      return;
+    }
+
+    clipboard.writeText(clean);
+    this.recordRecentPrompt(clean);
+    if (target === 'gemini') {
+      this.showToast(
+        'Selection copied! Open Gemini in Chrome and press Ctrl+V.',
+        'warning',
+        'Open in Chrome',
+        'https://gemini.google.com/app'
+      );
+      return;
+    }
+    let dest = this.data.instances.find((i) => i.providerId === target);
+    let needsLoad = false;
+    if (!dest) {
+      dest = this.findInstance(this.createAiTab(target));
+      needsLoad = true;
+    } else {
+      if (dest.hibernated) needsLoad = true;
+      dest.hibernated = false;
+      if (!this.getVisibleInstanceIds().has(dest.id)) {
+        this.promoteInstanceToSingle(dest.id);
+      } else {
+        this.focusedInstanceId = dest.id;
+        this.syncShellAndViews();
+        this.pushState();
+      }
+    }
+    if (dest) {
+      if (needsLoad) {
+        this.showToast(`Opened ${dest.name} & copied selection — press Ctrl+V once loaded.`, 'info');
+        return;
+      }
+      const v = this.viewPool.ensureView(dest);
+      setTimeout(() => {
+        if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
+          v.webContents.focus();
+          v.webContents.paste();
+        }
+      }, 110);
+      this.showToast(`Sent selection to ${dest.name}.`, 'success');
+    }
+  }
+
+  private toggleSyncScroll(force?: boolean): void {
+    const next = force !== undefined ? force : !this.syncScrollActive;
+    this.syncScrollActive = next;
+    this.syncScrollSeenTs.clear();
+    if (this.syncScrollTimer) {
+      clearTimeout(this.syncScrollTimer);
+      this.syncScrollTimer = null;
+    }
+    if (next) {
+      this.syncScrollBusy = false;
+      this.syncScrollLastActiveAt = Date.now();
+      const scheduleNext = () => {
+        if (!this.syncScrollActive || this.win.isDestroyed()) return;
+        const minimizedOrHidden = this.win.isMinimized() || !this.win.isVisible();
+        const activeRecently = Date.now() - this.syncScrollLastActiveAt < 650;
+        const delay = minimizedOrHidden ? 280 : activeRecently ? 20 : 100;
+        this.syncScrollTimer = setTimeout(() => {
+          this.syncScrollTimer = null;
+          tick();
+        }, delay);
+      };
+      const tick = async () => {
+        if (!this.syncScrollActive || this.win.isDestroyed()) return;
+        if (this.syncScrollBusy || this.win.isMinimized() || !this.win.isVisible()) {
+          scheduleNext();
+          return;
+        }
+        const active = this.getActiveTopTab();
+        if (!active || active.kind !== 'workspace') {
+          scheduleNext();
+          return;
+        }
+        const count = LAYOUT_SLOT_COUNT[active.layout];
+        const ids = active.slotInstanceIds
+          .slice(0, count)
+          .filter((x): x is string => Boolean(x));
+        if (ids.length < 2) {
+          scheduleNext();
+          return;
+        }
+        this.syncScrollBusy = true;
+        try {
+          let newestId: string | null = null;
+          let newestTs = 0;
+          let newestDelta = 0;
+          await Promise.all(
+            ids.map(async (id) => {
+              const v = this.viewPool.get(id);
+              if (!v || v.webContents.isDestroyed()) return;
+              try {
+                let res = (await v.webContents.executeJavaScript(SYNC_SCROLL_POLL_JS, false)) as {
+                  delta: number;
+                  ts: number;
+                } | null;
+                if (!res) {
+                  await v.webContents.executeJavaScript(SYNC_SCROLL_INSTALL_JS, false);
+                  res = (await v.webContents.executeJavaScript(SYNC_SCROLL_POLL_JS, false)) as {
+                    delta: number;
+                    ts: number;
+                  } | null;
+                }
+                if (!res || !res.delta || Math.abs(res.delta) < 0.5) return;
+                if (res.ts >= newestTs) {
+                  newestTs = res.ts;
+                  newestId = id;
+                  newestDelta = res.delta;
+                }
+              } catch {
+                // ignore frame/navigation errors
+              }
+            })
+          );
+          if (newestId && Math.abs(newestDelta) >= 0.5) {
+            this.syncScrollLastActiveAt = Date.now();
+            const d = Math.round(newestDelta * 100) / 100;
+            await Promise.all(
+              ids.map(async (targetId) => {
+                if (targetId === newestId) return;
+                const tv = this.viewPool.get(targetId);
+                if (!tv || tv.webContents.isDestroyed()) return;
+                try {
+                  await tv.webContents.executeJavaScript(
+                    `window.__faSyncScroll && window.__faSyncScroll.addDelta && window.__faSyncScroll.addDelta(${d})`,
+                    false
+                  );
+                } catch {
+                  // ignore
+                }
+              })
+            );
+          }
+        } finally {
+          this.syncScrollBusy = false;
+          scheduleNext();
+        }
+      };
+      tick();
+      this.showToast('Sync Scroll ON — 1:1 pixel-matched smooth scrolling across panes.', 'info');
+    } else {
+      for (const inst of this.data.instances) {
+        const v = this.viewPool.get(inst.id);
+        if (v && !v.webContents.isDestroyed()) {
+          v.webContents.executeJavaScript(SYNC_SCROLL_CLEANUP_JS, false).catch(() => {});
+        }
+      }
+      this.showToast('Sync Scroll OFF.', 'info');
+    }
+    this.pushState();
+  }
+
+  private toggleMiniMode(force?: boolean): void {
+    if (this.win.isDestroyed()) return;
+    const next = force !== undefined ? force : !this.miniMode;
+    if (next === this.miniMode) return;
+    const primary = screen.getPrimaryDisplay().workArea;
+
+    if (next) {
+      if (this.win.isMaximized()) this.win.unmaximize();
+      this.preMiniBounds = this.win.getBounds();
+      this.preMiniTabCollapsed = this.tabBarCollapsed;
+      this.miniMode = true;
+      this.tabBarCollapsed = true;
+      this.win.setMinimumSize(360, 400);
+      this.win.setAlwaysOnTop(true, 'floating');
+      const w = Math.min(440, primary.width - 24);
+      const h = Math.min(640, primary.height - 40);
+      this.win.setBounds({
+        x: primary.x + primary.width - w - 18,
+        y: primary.y + Math.max(24, Math.round((primary.height - h) / 2)),
+        width: w,
+        height: h,
+      });
+      this.showToast('Mini Companion pinned on top — click Mini again to expand.', 'info');
+    } else {
+      this.miniMode = false;
+      this.tabBarCollapsed = this.preMiniTabCollapsed;
+      this.win.setAlwaysOnTop(false);
+      const minW = Math.max(480, Math.min(CHROME.MIN_WINDOW_W, primary.width));
+      const minH = Math.max(360, Math.min(CHROME.MIN_WINDOW_H, primary.height));
+      this.win.setMinimumSize(minW, minH);
+      if (this.preMiniBounds) {
+        this.win.setBounds(this.preMiniBounds);
+      }
+      this.preMiniBounds = null;
+    }
+    this.scheduleBoundsSync(true);
+    this.pushState();
   }
 
   private createInstanceRecord(
@@ -1676,10 +2192,19 @@ export class AppController {
           );
           if (existing) {
             existing.hibernated = false;
+            const z = preset.zoomFactors?.[String(i)];
+            if (typeof z === 'number' && z >= 0.5 && z <= 2) existing.zoomFactor = z;
             slots.push(existing.id);
           } else {
-            slots.push(this.createInstanceRecord(pid).id);
+            const created = this.createInstanceRecord(pid);
+            const z = preset.zoomFactors?.[String(i)];
+            if (typeof z === 'number' && z >= 0.5 && z <= 2) created.zoomFactor = z;
+            slots.push(created.id);
           }
+        }
+        if (preset.pinnedPrompt) {
+          clipboard.writeText(preset.pinnedPrompt);
+          this.showToast(`Loaded "${preset.name}" — pinned prompt copied to clipboard!`, 'success');
         }
       }
     } else {
@@ -2150,6 +2675,71 @@ export class AppController {
     }
   }
 
+  private getVaultDir(): string {
+    const dir = path.join(app.getPath('userData'), 'file-vault');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  private ingestVaultPaths(rawPaths: string[]): number {
+    const dir = this.getVaultDir();
+    let count = 0;
+    for (const srcPath of rawPaths) {
+      try {
+        if (!srcPath || !fs.existsSync(srcPath)) continue;
+        const stat = fs.statSync(srcPath);
+        if (!stat.isFile()) continue;
+        const originalName = path.basename(srcPath);
+        const ext = path.extname(originalName).toLowerCase();
+        const id = makeId('file');
+        const safeBase = originalName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+        const storedName = `${id}-${safeBase}`;
+        const destPath = path.join(dir, storedName);
+        fs.copyFileSync(srcPath, destPath);
+        const item: VaultFileItem = {
+          id,
+          originalName,
+          storedName,
+          filePath: destPath,
+          ext,
+          sizeBytes: stat.size,
+          category: classifyVaultCategory(ext),
+          createdAt: Date.now(),
+        };
+        this.data.vaultFiles.unshift(item);
+        count++;
+      } catch {
+        // skip unreadable/locked file
+      }
+    }
+    if (count > 0) {
+      this.pushState();
+      this.schedulePersist();
+    }
+    return count;
+  }
+
+  private copyFileRefToClipboard(filePath: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (process.platform === 'win32') {
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', 'Set-Clipboard -LiteralPath $env:FA_VAULT_FILE'],
+          { env: { ...process.env, FA_VAULT_FILE: filePath }, timeout: 5000 },
+          (err) => resolve(!err)
+        );
+        return;
+      }
+      try {
+        const uri = pathToFileURL(filePath).href;
+        clipboard.writeBuffer('text/uri-list', Buffer.from(`${uri}\r\n`, 'utf-8'));
+        resolve(true);
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
   private recordRecentPrompt(text: string): void {
     const clean = text.trim().slice(0, 2000);
     if (!clean) return;
@@ -2295,20 +2885,29 @@ export class AppController {
       this.promoteInstanceToSingle(instanceId)
     );
 
-    ipcMain.handle('preset:save', (_e, wsId: string, name: string) => {
+    ipcMain.handle('preset:save', (_e, wsId: string, name: string, pinnedPrompt?: string) => {
       const ws = this.data.topTabs.find(
         (t): t is WorkspaceTopTab => t.id === wsId && t.kind === 'workspace'
       );
       if (!ws) return;
+      const zoomFactors: Record<string, number> = {};
+      ws.slotInstanceIds.forEach((id, idx) => {
+        const inst = this.findInstance(id);
+        if (inst && inst.zoomFactor && inst.zoomFactor !== 1) {
+          zoomFactors[String(idx)] = inst.zoomFactor;
+        }
+      });
       const preset: SavedWorkspacePreset = {
         id: makeId('preset'),
         name: name.trim().slice(0, 40) || ws.name,
         layout: ws.layout,
         providerIds: ws.slotInstanceIds.map((id) => this.findInstance(id)?.providerId || null),
         ratios: structuredClone(ws.ratios),
+        zoomFactors: Object.keys(zoomFactors).length ? zoomFactors : undefined,
+        pinnedPrompt: pinnedPrompt?.trim() || undefined,
       };
       this.data.presets.push(preset);
-      this.showToast(`Saved preset "${preset.name}"`, 'success');
+      this.showToast(`Saved profile "${preset.name}"`, 'success');
       this.pushState();
       this.schedulePersist();
     });
@@ -2444,9 +3043,10 @@ export class AppController {
 
     ipcMain.handle('instance:hibernateHidden', () => {
       const visible = this.getVisibleInstanceIds();
+      const shielded = new Set(this.data.settings.neverHibernateProviderIds || []);
       let count = 0;
       for (const inst of this.data.instances) {
-        if (!visible.has(inst.id) && !inst.hibernated) {
+        if (!visible.has(inst.id) && !shielded.has(inst.providerId) && !inst.hibernated) {
           this.viewPool.disposeView(inst.id);
           inst.hibernated = true;
           inst.isLoading = false;
@@ -2620,9 +3220,10 @@ export class AppController {
       }
       this.showToast('Prompt copied — click a message box and press Ctrl+V.', 'info');
     });
-    ipcMain.handle('prompt:broadcastPaste', async (_e, text: string, targetIds: string[]) => {
+    ipcMain.handle('prompt:broadcastPaste', async (_e, text: string, targetIds: string[], autoSend?: boolean) => {
       clipboard.writeText(text);
       this.recordRecentPrompt(text);
+      const shouldSend = autoSend ?? Boolean(this.data.settings.broadcastAutoSend);
       const visible = this.getVisibleInstanceIds();
       const eligible = targetIds.filter((id) => {
         if (!visible.has(id)) return false;
@@ -2639,6 +3240,14 @@ export class AppController {
         if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
           v.webContents.paste();
           pastedCount++;
+          if (shouldSend) {
+            await new Promise((r) => setTimeout(r, 85));
+            if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
+              v.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+              v.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+              v.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+            }
+          }
         }
         await new Promise((r) => setTimeout(r, 50));
       }
@@ -2646,7 +3255,9 @@ export class AppController {
         this.showToast('Copied prompt! Select at least one active pane to broadcast.', 'warning');
       } else {
         this.showToast(
-          `Copied & pasted into ${pastedCount} pane${pastedCount === 1 ? '' : 's'} (click Send in each AI).`,
+          shouldSend
+            ? `Pasted & sent to ${pastedCount} pane${pastedCount === 1 ? '' : 's'}.`
+            : `Copied & pasted into ${pastedCount} pane${pastedCount === 1 ? '' : 's'} (click Send in each AI).`,
           'success'
         );
       }
@@ -2875,6 +3486,196 @@ export class AppController {
       this.schedulePersist();
     });
 
+    // File Container / Document Vault
+    ipcMain.handle('vault:upload', async () => {
+      const res = await dialog.showOpenDialog(this.win, {
+        title: 'Upload Files to For All File Container',
+        properties: ['openFile', 'multiSelections'],
+      });
+      if (res.canceled || !res.filePaths.length) return { ok: false, count: 0 };
+      const count = this.ingestVaultPaths(res.filePaths);
+      if (count > 0) {
+        this.showToast(`Added ${count} file${count === 1 ? '' : 's'} to File Container.`, 'success');
+      } else {
+        this.showToast('Could not copy selected file(s).', 'warning');
+      }
+      return { ok: count > 0, count };
+    });
+    ipcMain.handle('vault:addPaths', (_e, paths: string[]) => {
+      if (!Array.isArray(paths)) return { ok: false, count: 0 };
+      const count = this.ingestVaultPaths(paths.filter((p) => typeof p === 'string'));
+      if (count > 0) {
+        this.showToast(`Copied ${count} dropped file${count === 1 ? '' : 's'} into File Container.`, 'success');
+      }
+      return { ok: count > 0, count };
+    });
+    ipcMain.handle('vault:updateTags', (_e, id: string, tags: string) => {
+      const item = this.data.vaultFiles.find((f) => f.id === id);
+      if (!item) return;
+      item.tags = tags.trim().slice(0, 160) || undefined;
+      this.pushState();
+      this.schedulePersist();
+    });
+    ipcMain.handle('vault:paste', async (_e, id: string, mode: 'file' | 'text', targetProviderId?: string) => {
+      const item = this.data.vaultFiles.find((f) => f.id === id);
+      if (!item || !fs.existsSync(item.filePath)) {
+        this.data.vaultFiles = this.data.vaultFiles.filter((f) => f.id !== id);
+        this.pushState();
+        this.schedulePersist();
+        this.showToast('File no longer exists in vault folder.', 'warning');
+        return { ok: false };
+      }
+
+      if (mode === 'text') {
+        if (!VAULT_TEXT_READ_EXTS.has(item.ext.toLowerCase()) || item.sizeBytes > 2 * 1024 * 1024) {
+          this.showToast('Text paste supports text/code files up to 2 MB. Use Paste File instead.', 'warning');
+          return { ok: false };
+        }
+        const content = fs.readFileSync(item.filePath, 'utf-8');
+        const lang = item.ext.replace(/^\./, '') || '';
+        const formatted = `File: ${item.originalName}\n\`\`\`${lang}\n${content}\n\`\`\``;
+        clipboard.writeText(formatted);
+        this.recordRecentPrompt(formatted);
+      } else if (item.category === 'image') {
+        const img = nativeImage.createFromPath(item.filePath);
+        if (img.isEmpty()) {
+          this.showToast('Could not read image file.', 'warning');
+          return { ok: false };
+        }
+        clipboard.writeImage(img);
+      } else {
+        const ok = await this.copyFileRefToClipboard(item.filePath);
+        if (!ok) {
+          clipboard.writeText(item.filePath);
+          this.showToast('Copied file path (drag from Reveal Folder if the site rejects paste).', 'warning');
+          return { ok: false };
+        }
+      }
+
+      this.closeOverlay();
+
+      if (targetProviderId === 'gemini') {
+        this.showToast(
+          `Copied "${item.originalName}"! Open Gemini in Chrome and press Ctrl+V.`,
+          'warning',
+          'Open in Chrome',
+          'https://gemini.google.com/app'
+        );
+        return { ok: true };
+      }
+
+      let dest =
+        targetProviderId && targetProviderId !== 'active'
+          ? this.data.instances.find((i) => i.providerId === targetProviderId)
+          : this.findInstance(this.focusedInstanceId);
+      let needsLoad = false;
+      if (targetProviderId && targetProviderId !== 'active' && !dest) {
+        dest = this.findInstance(this.createAiTab(targetProviderId));
+        needsLoad = true;
+      } else if (dest && targetProviderId && targetProviderId !== 'active') {
+        if (dest.hibernated) needsLoad = true;
+        dest.hibernated = false;
+        if (!this.getVisibleInstanceIds().has(dest.id)) {
+          this.promoteInstanceToSingle(dest.id);
+        } else {
+          this.focusedInstanceId = dest.id;
+          this.syncShellAndViews();
+          this.pushState();
+        }
+      }
+
+      if (dest && !needsLoad) {
+        const v = this.viewPool.get(dest.id);
+        if (v && !v.webContents.isDestroyed()) {
+          setTimeout(() => {
+            if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
+              v.webContents.focus();
+              v.webContents.paste();
+            }
+          }, process.platform === 'linux' ? 140 : 75);
+          this.showToast(`Pasted "${item.originalName}" into ${dest.name}.`, 'success');
+          return { ok: true };
+        }
+      }
+      this.showToast(`Copied "${item.originalName}" — press Ctrl+V in your AI chat.`, 'success');
+      return { ok: true };
+    });
+    ipcMain.handle('vault:reveal', (_e, id: string) => {
+      const item = this.data.vaultFiles.find((f) => f.id === id);
+      if (item && fs.existsSync(item.filePath)) {
+        shell.showItemInFolder(item.filePath);
+      }
+    });
+    ipcMain.handle('vault:copyPath', (_e, id: string) => {
+      const item = this.data.vaultFiles.find((f) => f.id === id);
+      if (item) {
+        clipboard.writeText(item.filePath);
+        this.showToast(`Copied path for "${item.originalName}".`, 'success');
+      }
+    });
+    ipcMain.handle('vault:openFolder', () => {
+      shell.openPath(this.getVaultDir()).catch(() => {});
+    });
+    ipcMain.handle('vault:openExternal', (_e, id: string) => {
+      const item = this.data.vaultFiles.find((f) => f.id === id);
+      if (item && fs.existsSync(item.filePath)) {
+        shell.openPath(item.filePath).catch(() => {});
+      }
+    });
+    ipcMain.handle('vault:readPreview', async (_e, id: string) => {
+      const item = this.data.vaultFiles.find((f) => f.id === id);
+      if (!item || !fs.existsSync(item.filePath)) return null;
+      const ext = item.ext.toLowerCase();
+      try {
+        if (item.category === 'image') {
+          if (item.sizeBytes > 10 * 1024 * 1024) return { kind: 'binary' };
+          const mimeMap: Record<string, string> = {
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp',
+            '.gif': 'image/gif',
+            '.bmp': 'image/bmp',
+            '.ico': 'image/x-icon',
+          };
+          const mime = mimeMap[ext] || 'image/png';
+          const buf = await fs.promises.readFile(item.filePath);
+          return { kind: 'image', dataUrl: `data:${mime};base64,${buf.toString('base64')}`, mime };
+        }
+        if (ext === '.pdf') {
+          return { kind: 'pdf', fileUrl: pathToFileURL(item.filePath).href, mime: 'application/pdf' };
+        }
+        if (VAULT_TEXT_READ_EXTS.has(ext)) {
+          const maxBytes = 256 * 1024;
+          const fh = await fs.promises.open(item.filePath, 'r');
+          try {
+            const readLen = Math.min(item.sizeBytes, maxBytes);
+            const buf = Buffer.alloc(readLen);
+            await fh.read(buf, 0, readLen, 0);
+            return {
+              kind: 'text',
+              text: buf.toString('utf-8'),
+              truncated: item.sizeBytes > maxBytes,
+            };
+          } finally {
+            await fh.close();
+          }
+        }
+        return { kind: 'binary' };
+      } catch {
+        return { kind: 'binary' };
+      }
+    });
+    ipcMain.handle('vault:delete', (_e, id: string) => {
+      const item = this.data.vaultFiles.find((f) => f.id === id);
+      if (item?.filePath && fs.existsSync(item.filePath)) {
+        try { fs.unlinkSync(item.filePath); } catch { /* ignore */ }
+      }
+      this.data.vaultFiles = this.data.vaultFiles.filter((f) => f.id !== id);
+      this.pushState();
+      this.schedulePersist();
+    });
+
     // Cross-AI Scratchpad / Answer Collector
     ipcMain.handle('scratchpad:add', (_e, card: Omit<ScratchpadCard, 'id' | 'createdAt'>) => {
       this.data.scratchpadCards.unshift({
@@ -2976,6 +3777,109 @@ export class AppController {
         this.pushState();
         this.showToast(`Synthesis prompt pasted into ${target.name} (${cards.length} excerpts).`, 'success');
       }
+    });
+
+    ipcMain.handle('scratchpad:exportMarkdown', async () => {
+      const stamp = new Date().toISOString().slice(0, 10);
+      const res = await dialog.showSaveDialog(this.win, {
+        title: 'Export Scratchpad as Markdown',
+        defaultPath: `for-all-scratchpad-${stamp}.md`,
+        filters: [{ name: 'Markdown', extensions: ['md'] }],
+      });
+      if (res.canceled || !res.filePath) return { ok: false };
+      const lines: string[] = [
+        `# For All — Cross-AI Scratchpad (${new Date().toLocaleString()})`,
+        '',
+      ];
+      if (this.data.scratchpadCards.length > 0) {
+        lines.push('## Pinned AI Excerpts', '');
+        for (const c of this.data.scratchpadCards) {
+          lines.push(
+            `### ${c.title} (${c.sourceAi} · ${new Date(c.createdAt).toLocaleString()})`,
+            '',
+            c.content,
+            '',
+            '---',
+            ''
+          );
+        }
+      }
+      if (this.data.scratchpadNotes.trim()) {
+        lines.push('## Notes', '', this.data.scratchpadNotes.trim(), '');
+      }
+      try {
+        fs.writeFileSync(res.filePath, lines.join('\n'), 'utf-8');
+        this.showToast('Exported Scratchpad to Markdown.', 'success');
+        return { ok: true, path: res.filePath };
+      } catch {
+        this.showToast('Could not export Markdown file.', 'warning');
+        return { ok: false };
+      }
+    });
+
+    ipcMain.handle('workspace:toggleSyncScroll', (_e, active?: boolean) =>
+      this.toggleSyncScroll(active)
+    );
+    ipcMain.handle('window:toggleMiniMode', (_e, enabled?: boolean) =>
+      this.toggleMiniMode(enabled)
+    );
+    ipcMain.handle('instance:toggleDarkCss', async (_e, instanceId: string) => {
+      const inst = this.findInstance(instanceId);
+      if (!inst) return;
+      inst.darkCss = !inst.darkCss;
+      await this.viewPool.applyDarkCss(instanceId, Boolean(inst.darkCss));
+      this.showToast(
+        inst.darkCss ? `Enabled Dark CSS for ${inst.name}.` : `Disabled Dark CSS for ${inst.name}.`,
+        'info'
+      );
+      this.pushState();
+      this.schedulePersist();
+    });
+    ipcMain.handle('backup:runNow', () => {
+      const out = this.store.runBackup(this.data, true);
+      if (out.ok) {
+        this.showToast('Local backup saved.', 'success');
+        this.pushState();
+      } else {
+        this.showToast('Backup failed (check disk permissions).', 'warning');
+      }
+      return out;
+    });
+    ipcMain.handle('backup:openFolder', () => {
+      const dir = this.store.getBackupDir();
+      fs.mkdirSync(dir, { recursive: true });
+      shell.openPath(dir).catch(() => {});
+    });
+
+    ipcMain.handle('update:check', async (_e, repoOverride?: string) => {
+      const repo = repoOverride || this.data.settings.updateRepo;
+      return this.updater.check(repo, false);
+    });
+    ipcMain.handle('update:download', async () => {
+      const res = await this.updater.download();
+      if (res.status === 'ready') {
+        this.showToast(
+          `Update v${res.latestVersion || ''} downloaded & ready to install.`,
+          'success',
+          'Open Updates',
+          'internal:updates'
+        );
+      } else if (res.status === 'error' && res.error) {
+        this.showToast(`Update download failed: ${res.error}`, 'warning');
+      }
+      return res;
+    });
+    ipcMain.handle('update:install', async () => {
+      this.store.saveNow(this.data);
+      const out = await this.updater.installAndRestart(() => {
+        this.isQuitting = true;
+        app.quit();
+      });
+      this.showToast(out.message, out.ok ? 'success' : 'warning');
+      return out;
+    });
+    ipcMain.handle('update:openRelease', () => {
+      this.updater.openReleasePage();
     });
 
     ipcMain.handle('memory:optimizeNow', () => this.optimizeMemoryNow());

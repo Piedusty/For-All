@@ -8,13 +8,20 @@ export interface ViewPoolCallbacks {
   onOpenExternalLinkInTab: (url: string) => void;
   onGoogleBlocked: (instanceId: string, url: string) => void;
   onZoomStep: (instanceId: string, direction: 'in' | 'out') => void;
+  onSendSelection: (instanceId: string, text: string, target: string) => void;
   onBeforeInputEvent: (input: Electron.Input, event: Electron.Event) => void;
   getOpenExternalInTab: () => boolean;
 }
 
+const DARK_CSS_CONTENT = `
+  html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111111 !important; }
+  img, video, picture, canvas, iframe, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
+`;
+
 export class ViewPool {
   private views = new Map<string, WebContentsView>();
   private lastBounds = new WeakMap<WebContentsView, Rect>();
+  private darkCssKeys = new Map<string, string>();
   private win: BaseWindow;
   private sessions: SessionRegistry;
   private callbacks: ViewPoolCallbacks;
@@ -91,6 +98,7 @@ export class ViewPool {
 
     view.setBackgroundColor('#161414');
     const wc = view.webContents;
+    wc.setMaxListeners(24);
     wc.setZoomFactor(inst.zoomFactor || 1);
     wc.setAudioMuted(Boolean(inst.muted));
 
@@ -112,16 +120,21 @@ export class ViewPool {
       emitNavState();
     });
 
-    // Re-apply persisted zoom after navigation finishes (Chromium resets unset hosts to 1.0 on first load)
+    // Re-apply persisted zoom & optional Dark CSS after navigation finishes
     wc.on('did-finish-load', () => {
       if (wc.isDestroyed()) return;
       const target = inst.zoomFactor || 1;
       if (Math.abs(wc.getZoomFactor() - target) > 0.01) {
         wc.setZoomFactor(target);
       }
+      if (inst.darkCss) {
+        this.applyDarkCss(inst.id, true);
+      }
     });
 
     wc.on('did-navigate', (_e, url) => {
+      // Old insertedCSS keys are invalidated after a full top-level navigation
+      this.darkCssKeys.delete(inst.id);
       emitNavState();
       if (this.sessions.isGoogleAccountsUrl(url)) {
         this.callbacks.onGoogleBlocked(inst.id, url);
@@ -287,7 +300,33 @@ export class ViewPool {
           { type: 'separator' }
         );
       } else if (params.selectionText) {
-        template.push({ role: 'copy' }, { type: 'separator' });
+        template.push({ role: 'copy' });
+      }
+      if (params.selectionText && params.selectionText.trim()) {
+        const selText = params.selectionText.trim();
+        const sendTargets: Array<[string, string]> = [
+          ['Cross-AI Scratchpad', 'scratchpad'],
+          ['Prompt Optimizer', 'optimizer'],
+          ['ChatGPT', 'chatgpt'],
+          ['Claude', 'claude'],
+          ['DeepSeek', 'deepseek'],
+          ['Perplexity', 'perplexity'],
+          ['Duck.ai', 'duckai'],
+          ['Grok', 'grok'],
+          ['Codex', 'codex'],
+        ];
+        template.push({
+          label: 'Send Selection To…',
+          submenu: sendTargets
+            .filter(([, id]) => id !== inst.providerId)
+            .map(([label, id]) => ({
+              label,
+              click: () => this.callbacks.onSendSelection(inst.id, selText, id),
+            })),
+        });
+        template.push({ type: 'separator' });
+      } else if (params.selectionText) {
+        template.push({ type: 'separator' });
       }
       template.push(
         {
@@ -327,6 +366,7 @@ export class ViewPool {
           // ignore detach failure on crashed view
         }
         this.views.delete(inst.id);
+        this.darkCssKeys.delete(inst.id);
         this.callbacks.onInstanceUpdated(inst.id, {
           isLoading: false,
           audioPlaying: false,
@@ -387,10 +427,42 @@ export class ViewPool {
     }
   }
 
+  async applyDarkCss(instanceId: string, enabled: boolean): Promise<void> {
+    const view = this.get(instanceId);
+    if (!view) return;
+    const wc = view.webContents;
+    const existing = this.darkCssKeys.get(instanceId);
+    if (!enabled) {
+      if (existing) {
+        this.darkCssKeys.delete(instanceId);
+        try {
+          await wc.removeInsertedCSS(existing);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    if (existing) {
+      try {
+        await wc.removeInsertedCSS(existing);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const key = await wc.insertCSS(DARK_CSS_CONTENT);
+      this.darkCssKeys.set(instanceId, key);
+    } catch {
+      // ignore
+    }
+  }
+
   disposeView(instanceId: string): void {
     const view = this.views.get(instanceId);
     if (!view) return;
     this.views.delete(instanceId);
+    this.darkCssKeys.delete(instanceId);
     try {
       if (this.win && !this.win.isDestroyed() && this.win.contentView.children.includes(view)) {
         this.win.contentView.removeChildView(view);
