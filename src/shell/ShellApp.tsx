@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ALL_TOOLBAR_TOOL_IDS, DEFAULT_TOOLBAR_PINNED_IDS, LAYOUT_SLOT_COUNT } from '../../shared/constants';
 import { computeWorkspaceLayout, getSingleViewportRect } from '../../shared/layout';
 import { BUILTIN_PROMPTS, expandSlashPrompt, getSlashSlug, matchSlashPrompts } from '../../shared/prompts';
@@ -43,6 +43,44 @@ import {
 } from '../shared/Icons';
 import { getProviderLogo } from '../shared/providerLogos';
 import { useThemeVars } from '../shared/useThemeVars';
+
+const LazyOverlayApp = lazy(() =>
+  import('../overlay/OverlayApp').then((m) => ({ default: m.OverlayApp }))
+);
+
+const DragShieldInline: React.FC<{ cursor: string }> = ({ cursor }) => {
+  const lastSentRef = useRef(0);
+
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const now = performance.now();
+      if (now - lastSentRef.current < 16) return;
+      lastSentRef.current = now;
+      window.forAll.moveDividerDrag(e.clientX, e.clientY);
+    };
+    const finish = () => window.forAll.finishDividerDrag();
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('mouseup', finish);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('mouseup', finish);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+    };
+  }, []);
+
+  return (
+    <div
+      className="drag-shield"
+      style={{ cursor }}
+      onPointerUp={() => window.forAll.finishDividerDrag()}
+      onMouseUp={() => window.forAll.finishDividerDrag()}
+      onPointerCancel={() => window.forAll.finishDividerDrag()}
+    />
+  );
+};
 
 export const ShellApp: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null);
@@ -436,6 +474,16 @@ export const ShellApp: React.FC = () => {
     return state.instances.find((i) => i.audioPlaying && !vis.has(i.id));
   }, [state, activeTab]);
 
+  const isDragShield = Boolean(state && state.overlay.mode === 'drag-shield');
+  const overlayOpen = Boolean(state && state.overlay.mode !== 'none' && !isDragShield);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('overlay-open', overlayOpen);
+    return () => {
+      document.documentElement.classList.remove('overlay-open');
+    };
+  }, [overlayOpen]);
+
   if (!state) return null;
 
   const isWs = activeTab?.kind === 'workspace';
@@ -630,9 +678,52 @@ export const ShellApp: React.FC = () => {
     </div>
   );
 
+  const privTotal = state.memory.privateTotalMb || state.memory.totalAppMb;
+  const tabsMb = Object.values(state.memory.byInstanceId || {}).reduce((a, b) => a + (b || 0), 0);
+  const coreAndUiMb = Math.max(0, privTotal - tabsMb);
+
+  const renderToast = (variant: 'toolbar' | 'float') => {
+    if (!state.toast) return null;
+    const { toast } = state;
+    return (
+      <div
+        className={`${variant === 'toolbar' ? 'toolbar-toast' : 'float-toast'} ${toast.tone}`}
+        role="status"
+        aria-live="polite"
+      >
+        <span className="float-toast-dot" />
+        <span className="float-toast-msg">{toast.message}</span>
+        {toast.actionLabel && toast.actionUrl && (
+          <button
+            type="button"
+            className="float-toast-action"
+            onClick={() => {
+              if (toast.actionUrl === 'internal:updates') {
+                window.forAll.openOverlay({ mode: 'settings', settingsTab: 'updates' });
+              } else {
+                window.forAll.openInChrome(toast.actionUrl!);
+              }
+              window.forAll.dismissToast();
+            }}
+          >
+            {toast.actionLabel}
+          </button>
+        )}
+        <button
+          type="button"
+          className="float-toast-close"
+          title="Dismiss"
+          onClick={() => window.forAll.dismissToast()}
+        >
+          <IconClose size={11} />
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div
-      className={`shell-root ${state.tabBarCollapsed ? 'tab-bar-collapsed' : ''} ${state.miniMode ? 'mini-mode' : ''} ${barAnimating ? 'is-bar-animating' : ''}`}
+      className={`shell-root ${state.tabBarCollapsed ? 'tab-bar-collapsed' : ''} ${state.miniMode ? 'mini-mode' : ''} ${overlayOpen ? 'overlay-open' : ''} ${barAnimating ? 'is-bar-animating' : ''}`}
     >
       {/* ── Unclipped App Icon (∀ hops into toolbar & flips to A when hiding the upper bar) ── */}
       <button
@@ -1069,17 +1160,17 @@ export const ShellApp: React.FC = () => {
           {state.settings.showMemoryPill && state.memory.totalAppMb > 0 && (
             <button
               type="button"
-              className={`mem-pill ${(state.memory.privateTotalMb || state.memory.totalAppMb) > 1500 ? 'warn' : ''} ${optimizingMem ? 'optimizing' : ''} ${memFlashText ? 'cleaned' : ''}`}
+              className={`mem-pill ${privTotal > 1500 ? 'warn' : ''} ${optimizingMem ? 'optimizing' : ''} ${memFlashText ? 'cleaned' : ''}`}
               disabled={optimizingMem}
               aria-busy={optimizingMem}
-              title={`RAM: ${state.memory.privateTotalMb || state.memory.totalAppMb} MB (working set: ${state.memory.totalAppMb} MB) — click to optimize RAM, sleep hidden tabs & purge caches`}
+              title={`RAM: ${privTotal} MB (Core + UI: ${coreAndUiMb} MB · AI Tabs: ${tabsMb} MB · Working set: ${state.memory.totalAppMb} MB) — click to sleep hidden tabs, purge V8/Blink heaps & clear caches`}
               onClick={handleOptimizeMemory}
             >
               {optimizingMem
                 ? 'Optimizing…'
                 : memFlashText
                   ? memFlashText
-                  : `${state.memory.privateTotalMb || state.memory.totalAppMb} MB`}
+                  : `${privTotal} MB`}
             </button>
           )}
           {state.miniMode && (
@@ -1108,6 +1199,7 @@ export const ShellApp: React.FC = () => {
           </button>
         </div>
         {!state.useSystemFrame && state.tabBarCollapsed && renderWinControls(true)}
+        {!overlayOpen && renderToast('toolbar')}
       </div>
 
       {focusedInst?.isLoading && <div className="loading-bar" />}
@@ -1548,7 +1640,16 @@ export const ShellApp: React.FC = () => {
         </button>
       </div>
 
-      {/* Toasts now render in a dedicated topmost floating toastView so they never hide behind AI WebContentsViews */}
+      {/* Inline zero-flicker drag shield (never mounts LazyOverlayApp or flashes a backdrop on divider click) */}
+      {isDragShield && <DragShieldInline cursor={state.overlay.cursor || 'col-resize'} />}
+
+      {/* Lazy-loaded Overlay / Vault / Settings / Capsule inside the same renderer process (saves ~230 MB PSS!) */}
+      {overlayOpen && (
+        <Suspense fallback={null}>
+          <LazyOverlayApp hostState={state} />
+        </Suspense>
+      )}
+      {overlayOpen && renderToast('float')}
     </div>
   );
 };

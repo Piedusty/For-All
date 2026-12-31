@@ -73,15 +73,24 @@ if (!gotLock) {
     }
   }
 
+  // Lightweight baseline disk/media cache caps (keeps 100% of features)
+  if (!bootFlags.lowEndMode) {
+    app.commandLine.appendSwitch('disk-cache-size', '104857600'); // 100 MB
+    app.commandLine.appendSwitch('media-cache-size', '33554432'); // 32 MB
+  }
+
   // Real Chromium low-end RAM/CPU switches (must be applied before app.whenReady())
   if (bootFlags.lowEndMode) {
     app.commandLine.appendSwitch('enable-low-end-device-mode');
-    app.commandLine.appendSwitch('renderer-process-limit', '3');
-    app.commandLine.appendSwitch('js-flags', '--max-old-space-size=384');
+    app.commandLine.appendSwitch('renderer-process-limit', '2');
+    app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256 --optimize-for-size');
     app.commandLine.appendSwitch('disable-smooth-scrolling');
-    app.commandLine.appendSwitch('disk-cache-size', '52428800'); // 50 MB
-    app.commandLine.appendSwitch('media-cache-size', '16777216'); // 16 MB
+    app.commandLine.appendSwitch('disk-cache-size', '33554432'); // 32 MB
+    app.commandLine.appendSwitch('media-cache-size', '8388608'); // 8 MB
     app.commandLine.appendSwitch('disable-background-networking');
+    app.commandLine.appendSwitch('num-raster-threads', '1');
+    app.commandLine.appendSwitch('disable-gpu-memory-buffer-video-frames');
+    app.commandLine.appendSwitch('aggressive-cache-discard');
   }
 
   let controller: AppController | null = null;

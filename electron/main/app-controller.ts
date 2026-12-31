@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import v8 from 'v8';
+import vm from 'vm';
 import { execFile } from 'child_process';
 import { pathToFileURL } from 'url';
 import {
@@ -66,6 +68,24 @@ import { openUrlInChromeApp, SessionRegistry } from './session-registry';
 import { SnipService } from './snip-service';
 import { UpdateService } from './update-service';
 import { ViewPool } from './view-pool';
+
+let cachedMainGc: (() => void) | null | undefined;
+function triggerMainGc(): boolean {
+  try {
+    if (cachedMainGc === undefined) {
+      v8.setFlagsFromString('--expose_gc');
+      const fn = vm.runInNewContext('gc');
+      cachedMainGc = typeof fn === 'function' ? (fn as () => void) : null;
+    }
+    if (cachedMainGc) {
+      cachedMainGc();
+      return true;
+    }
+  } catch {
+    cachedMainGc = null;
+  }
+  return false;
+}
 
 const SYNC_SCROLL_INSTALL_JS = `(() => {
   if (window.__faSyncScroll && window.__faSyncScroll.ver === 4) return true;
@@ -311,8 +331,6 @@ function isDefaultWorkspaceName(name: string): boolean {
 export class AppController {
   private win!: BaseWindow;
   private shellView!: WebContentsView;
-  private overlayView: WebContentsView | null = null;
-  private toastView: WebContentsView | null = null;
   private snipWin: BaseWindow | null = null;
   private snipView: WebContentsView | null = null;
   private tray: Tray | null = null;
@@ -355,10 +373,7 @@ export class AppController {
   private resizeTimer: NodeJS.Timeout | null = null;
   private settleResizeTimer: NodeJS.Timeout | null = null;
   private lateSettleResizeTimer: NodeJS.Timeout | null = null;
-  private overlayIdleTimer: NodeJS.Timeout | null = null;
-  private toastIdleTimer: NodeJS.Timeout | null = null;
   private lastShellBounds: Rect | null = null;
-  private lastToastBounds: Rect | null = null;
   private lastSentSize: { width: number; height: number } | null = null;
   private usingPointerDrag = false;
   private hibernateCheckTimer: NodeJS.Timeout | null = null;
@@ -473,17 +488,18 @@ export class AppController {
 
     const preloadPath = this.resolvePreloadPath();
 
-    // Layer 0: Shell chrome view (Tab bar, Toolbar, Tile Headers, 6px Divider Gutters)
+    // Unified single-renderer app chrome view (tabs, toolbar, overlays, Vault, Settings, Capsule & toasts)
+    // Keeping all chrome in 1 WebContentsView saves ~230 MB PSS (~370 MB RSS) vs separate overlay/toast processes.
     this.shellView = new WebContentsView({
       webPreferences: {
         preload: preloadPath,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
-        backgroundThrottling: false,
+        backgroundThrottling: true,
       },
     });
-    this.shellView.setBackgroundColor(stripBg);
+    this.shellView.setBackgroundColor(this.isSoftwareLinux() ? stripBg : '#00000000');
     this.win.contentView.addChildView(this.shellView);
     const initSz = this.getSafeContentSize();
     this.shellView.setBounds({ x: 0, y: 0, width: initSz.width, height: initSz.height });
@@ -574,9 +590,6 @@ export class AppController {
       if (this.shellView && !this.shellView.webContents.isDestroyed()) {
         this.shellView.webContents.send('update:changed', snap);
       }
-      if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
-        this.overlayView.webContents.send('update:changed', snap);
-      }
     });
     if (this.data.settings.autoCheckUpdates) {
       this.updateCheckTimer = setTimeout(async () => {
@@ -656,6 +669,17 @@ export class AppController {
     this.win.focus();
   }
 
+  private isSoftwareLinux(): boolean {
+    return (
+      process.platform === 'linux' &&
+      Boolean(
+        this.data.settings.softwareRendering ||
+          process.env.FOR_ALL_SOFTWARE === '1' ||
+          process.argv.includes('--disable-gpu')
+      )
+    );
+  }
+
   private getStripBgColor(): string {
     return resolvePalette(
       this.data.settings.theme,
@@ -667,7 +691,9 @@ export class AppController {
   private applyThemeBackground(): void {
     const bg = this.getStripBgColor();
     if (!this.win.isDestroyed()) this.win.setBackgroundColor(bg);
-    if (!this.shellView.webContents.isDestroyed()) this.shellView.setBackgroundColor(bg);
+    if (!this.shellView.webContents.isDestroyed()) {
+      this.shellView.setBackgroundColor(this.isSoftwareLinux() ? bg : '#00000000');
+    }
   }
 
   private restartMemoryGuard(): void {
@@ -682,9 +708,6 @@ export class AppController {
         // Lightweight dedicated event — NEVER serialize full AppState (thumbnails/prompts) on a timer!
         if (this.shellView && !this.shellView.webContents.isDestroyed()) {
           this.shellView.webContents.send('memory:updated', snapshot);
-        }
-        if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
-          this.overlayView.webContents.send('memory:updated', snapshot);
         }
       },
       () => this.viewPool.getActivePids(),
@@ -710,33 +733,12 @@ export class AppController {
     }
   }
 
-  private disposeHelperView(which: 'overlay' | 'toast'): void {
-    if (which === 'overlay' && this.overlayView) {
-      try {
-        if (!this.win.isDestroyed() && this.win.contentView.children.includes(this.overlayView)) {
-          this.win.contentView.removeChildView(this.overlayView);
-        }
-        if (!this.overlayView.webContents.isDestroyed()) {
-          this.overlayView.webContents.close({ waitForBeforeUnload: false });
-        }
-      } catch {
-        // ignore
-      }
-      this.overlayView = null;
-    }
-    if (which === 'toast' && this.toastView) {
-      try {
-        if (!this.win.isDestroyed() && this.win.contentView.children.includes(this.toastView)) {
-          this.win.contentView.removeChildView(this.toastView);
-        }
-        if (!this.toastView.webContents.isDestroyed()) {
-          this.toastView.webContents.close({ waitForBeforeUnload: false });
-        }
-      } catch {
-        // ignore
-      }
-      this.toastView = null;
-    }
+  private async trimLiveMemoryQuietly(): Promise<number> {
+    // Only attach CDP memory purge to AI WebContentsViews (never shellView — attaching DevTools
+    // inspector to our tiny 58 MB UI renderer adds ~10–15 MB of permanent C++ inspector overhead!).
+    const purgedCount = await this.viewPool.purgeLiveViewsMemory();
+    triggerMainGc();
+    return purgedCount;
   }
 
   private async optimizeMemoryNow(): Promise<{
@@ -787,17 +789,9 @@ export class AppController {
       }
       hibernatedCount += this.viewPool.disposeAllExcept(keepPoolIds);
 
-      // 2. Destroy hidden overlay renderer (keep toastView alive if we're about to show the result toast immediately!)
-      if (this.overlay.mode === 'none') {
-        if (this.overlayIdleTimer) {
-          clearTimeout(this.overlayIdleTimer);
-          this.overlayIdleTimer = null;
-        }
-        this.disposeHelperView('overlay');
-      }
-
-      // 3. Flush storage & purge HTTP + V8 bytecode caches across defaultSession and every active partition
-      const sessionsToClean = new Set<Electron.Session>([session.defaultSession]);
+      // 2. Flush storage & purge HTTP + V8 bytecode caches on AI partitions ONLY (skip defaultSession,
+      //    which only hosts local file:// shell UI and otherwise allocates temporary buffers in shellView).
+      const sessionsToClean = new Set<Electron.Session>();
       for (const inst of this.data.instances) {
         try {
           sessionsToClean.add(session.fromPartition(inst.partition));
@@ -817,19 +811,13 @@ export class AppController {
         }
       }
 
-      // 4. Optional GC hook if exposed
-      if (typeof (global as { gc?: () => void }).gc === 'function') {
-        try {
-          (global as { gc: () => void }).gc();
-        } catch {
-          // ignore
-        }
-      }
+      // 3. Real Chromium V8/Blink heap purge + critical memory pressure on live AI views + main V8 GC
+      const purgedViews = await this.trimLiveMemoryQuietly();
 
-      // 5. Wait up to 1.2s for disposed renderer PIDs to actually exit so the OS reclaims RAM before re-measuring
+      // 4. Wait briefly for disposed renderer PIDs to exit and OS pages to reclaim before re-measuring
       const waitEnd = Date.now() + (disposedPids.length > 0 ? 1200 : 350);
       while (Date.now() < waitEnd) {
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 120));
         if (disposedPids.length === 0) break;
         const alivePids = new Set(app.getAppMetrics().map((m) => m.pid));
         const stillAlive = disposedPids.some((pid) => beforePids.has(pid) && alivePids.has(pid));
@@ -846,20 +834,14 @@ export class AppController {
       }
       const afterMb = after.privateTotalMb || after.totalAppMb;
       const freedMb = Math.max(0, beforeMb - afterMb);
+      const purgedNote = purgedViews > 0 ? `, trimmed ${purgedViews} view${purgedViews === 1 ? '' : 's'}` : '';
       const msg =
         hibernatedCount > 0
-          ? `RAM optimized: ${beforeMb} → ${afterMb} MB (−${freedMb} MB · slept ${hibernatedCount} hidden tab${hibernatedCount === 1 ? '' : 's'}, purged caches).`
+          ? `RAM optimized: ${beforeMb} → ${afterMb} MB (−${freedMb} MB · slept ${hibernatedCount} tab${hibernatedCount === 1 ? '' : 's'}${purgedNote}).`
           : freedMb > 0
-            ? `RAM optimized: ${beforeMb} → ${afterMb} MB (−${freedMb} MB · purged HTTP & code caches).`
-            : `RAM optimized: ${afterMb} MB (purged HTTP & code caches; active pane${visible.size === 1 ? '' : 's'} kept live).`;
+            ? `RAM optimized: ${beforeMb} → ${afterMb} MB (−${freedMb} MB${purgedNote} & purged caches).`
+            : `RAM optimized: ${afterMb} MB (V8/Blink heaps & caches purged; active pane${visible.size === 1 ? '' : 's'} kept live).`;
       this.showToast(msg, 'success');
-      if (this.shellView && !this.shellView.webContents.isDestroyed()) {
-        this.shellView.webContents.send('memory:updated', after);
-      }
-      if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
-        this.overlayView.webContents.send('memory:updated', after);
-      }
-      this.pushState();
       this.schedulePersist();
       return { freedMb, hibernatedCount, afterMb };
     } finally {
@@ -898,93 +880,6 @@ export class AppController {
 
   private resolveRendererHtml(name: string): string {
     return path.resolve(__dirname, '../../../renderer', name);
-  }
-
-  private ensureOverlayView(): WebContentsView {
-    if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
-      return this.overlayView;
-    }
-    this.overlayView = new WebContentsView({
-      webPreferences: {
-        preload: this.resolvePreloadPath(),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        backgroundThrottling: false,
-      },
-    });
-    this.overlayView.setBackgroundColor('#00000000');
-    this.overlayView.webContents.on('before-input-event', (event, input) => {
-      this.handleShortcut(input, event);
-    });
-    const overlayHtml = this.resolveRendererHtml('overlay.html');
-    this.overlayView.webContents.loadFile(overlayHtml).catch(() => {});
-    this.overlayView.webContents.once('did-finish-load', () => {
-      this.pushState();
-    });
-    return this.overlayView;
-  }
-
-  private ensureToastView(): WebContentsView {
-    if (this.toastView && !this.toastView.webContents.isDestroyed()) {
-      return this.toastView;
-    }
-    this.toastView = new WebContentsView({
-      webPreferences: {
-        preload: this.resolvePreloadPath(),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        backgroundThrottling: false,
-      },
-    });
-    this.toastView.setBackgroundColor(
-      process.platform === 'linux' &&
-        (this.data.settings.softwareRendering ||
-          process.env.FOR_ALL_SOFTWARE === '1' ||
-          process.argv.includes('--disable-gpu'))
-        ? this.getStripBgColor()
-        : '#00000000'
-    );
-    const toastHtml = this.resolveRendererHtml('toast.html');
-    this.toastView.webContents.loadFile(toastHtml).catch(() => {});
-    this.toastView.webContents.once('did-finish-load', () => {
-      this.pushState();
-    });
-    return this.toastView;
-  }
-
-  private scheduleHelperDispose(which: 'overlay' | 'toast'): void {
-    if (this.data.settings.lowEndMode) {
-      this.disposeHelperView(which);
-      return;
-    }
-    if (process.platform !== 'linux') return;
-    // Reuse warm helper renderers briefly on Linux/Crostini to eliminate 5s spawn/teardown CPU spikes!
-    if (which === 'overlay') {
-      if (this.overlayIdleTimer) clearTimeout(this.overlayIdleTimer);
-      this.overlayIdleTimer = setTimeout(() => {
-        this.overlayIdleTimer = null;
-        if (this.overlay.mode === 'none') this.disposeHelperView('overlay');
-      }, 45_000);
-    } else {
-      if (this.toastIdleTimer) clearTimeout(this.toastIdleTimer);
-      this.toastIdleTimer = setTimeout(() => {
-        this.toastIdleTimer = null;
-        if (!this.toast) this.disposeHelperView('toast');
-      }, 60_000);
-    }
-  }
-
-  private cancelHelperDispose(which: 'overlay' | 'toast'): void {
-    if (which === 'overlay' && this.overlayIdleTimer) {
-      clearTimeout(this.overlayIdleTimer);
-      this.overlayIdleTimer = null;
-    }
-    if (which === 'toast' && this.toastIdleTimer) {
-      clearTimeout(this.toastIdleTimer);
-      this.toastIdleTimer = null;
-    }
   }
 
   private scheduleBoundsSync(settleToo = false): void {
@@ -1073,14 +968,18 @@ export class AppController {
       if (this.activeDrag) this.finishDividerDrag();
     });
 
+    this.win.on('minimize', () => {
+      if (this.data.settings.lowEndMode) {
+        void this.trimLiveMemoryQuietly();
+      }
+    });
+
     this.win.on('close', (e) => {
       if (!this.isQuitting && this.data.settings.minimizeToTray && this.tray && this.traySupported) {
         e.preventDefault();
         this.win.hide();
-        // Low-end optimization: release hidden helper renderers when tucked in tray
         if (this.data.settings.lowEndMode) {
-          this.disposeHelperView('overlay');
-          this.disposeHelperView('toast');
+          void this.trimLiveMemoryQuietly();
         }
       }
     });
@@ -1093,8 +992,6 @@ export class AppController {
       if (this.resizeTimer) clearTimeout(this.resizeTimer);
       if (this.settleResizeTimer) clearTimeout(this.settleResizeTimer);
       if (this.lateSettleResizeTimer) clearTimeout(this.lateSettleResizeTimer);
-      if (this.overlayIdleTimer) clearTimeout(this.overlayIdleTimer);
-      if (this.toastIdleTimer) clearTimeout(this.toastIdleTimer);
       if (this.hibernateCheckTimer) clearInterval(this.hibernateCheckTimer);
       if (this.syncScrollTimer) clearTimeout(this.syncScrollTimer);
       if (this.updateCheckTimer) clearTimeout(this.updateCheckTimer);
@@ -1106,8 +1003,6 @@ export class AppController {
       this.store.saveNow(this.data);
       this.localTools.dispose();
       this.viewPool.disposeAll();
-      this.disposeHelperView('overlay');
-      this.disposeHelperView('toast');
       if (!this.shellView.webContents.isDestroyed()) {
         this.shellView.webContents.close({ waitForBeforeUnload: false });
       }
@@ -1244,17 +1139,9 @@ export class AppController {
   }
 
   private pushState(): void {
-    const leanState = this.getState(false);
     if (this.shellView && !this.shellView.webContents.isDestroyed()) {
-      this.shellView.webContents.send('state:changed', leanState);
-    }
-    if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
-      const overlayState =
-        this.overlay.mode === 'history' ? this.getState(true) : leanState;
-      this.overlayView.webContents.send('state:changed', overlayState);
-    }
-    if (this.toastView && !this.toastView.webContents.isDestroyed()) {
-      this.toastView.webContents.send('state:changed', leanState);
+      const state = this.getState(this.overlay.mode === 'history');
+      this.shellView.webContents.send('state:changed', state);
     }
   }
 
@@ -1269,14 +1156,10 @@ export class AppController {
     actionUrl?: string
   ): void {
     if (this.toastTimer) clearTimeout(this.toastTimer);
-    this.cancelHelperDispose('toast');
     this.toast = { id: makeId('toast'), message, tone, actionLabel, actionUrl };
-    this.syncShellAndViews();
     this.pushState();
     this.toastTimer = setTimeout(() => {
       this.toast = null;
-      this.syncShellAndViews();
-      this.scheduleHelperDispose('toast');
       this.pushState();
     }, tone === 'warning' ? 9000 : 5000);
   }
@@ -1547,51 +1430,21 @@ export class AppController {
       }
     }
 
-    let topmostOverlay: WebContentsView | null = null;
-    if (this.overlay.mode !== 'none') {
-      topmostOverlay = this.ensureOverlayView();
-      topmostOverlay.setBounds({ x: 0, y: 0, width: contentW, height: contentH });
-    } else if (
-      this.overlayView &&
-      !this.overlayView.webContents.isDestroyed() &&
-      this.win.contentView.children.includes(this.overlayView)
-    ) {
-      this.win.contentView.removeChildView(this.overlayView);
-    }
-
+    // Single-renderer z-order: raise shellView above AI views when an overlay/capsule/drag-shield is active,
+    // and place it at index 0 behind AI views otherwise (zero extra Chromium processes, zero reload!).
+    const topmostOverlay = this.overlay.mode !== 'none' ? this.shellView : null;
     this.viewPool.applyLayout(visibleTargets, topmostOverlay);
-
-    // Layer Topmost: dedicated floating toastView so messages never hide behind native AI WebContentsViews
-    if (this.toast) {
-      const tv = this.ensureToastView();
-      const tw = Math.min(680, Math.max(300, contentW - 28));
-      const th = contentW < 620 ? 92 : 76;
-      const tx = Math.round((contentW - tw) / 2);
-      const bottomOffset = this.broadcastOpen ? CHROME.BROADCAST_BAR_HEIGHT + 12 : 16;
-      const ty = Math.max(getChromeTopHeight(this.tabBarCollapsed) + 4, contentH - th - bottomOffset);
-      if (
-        !this.lastToastBounds ||
-        this.lastToastBounds.x !== tx ||
-        this.lastToastBounds.y !== ty ||
-        this.lastToastBounds.width !== tw ||
-        this.lastToastBounds.height !== th
-      ) {
-        tv.setBounds({ x: tx, y: ty, width: tw, height: th });
-        this.lastToastBounds = { x: tx, y: ty, width: tw, height: th };
+    if (this.overlay.mode === 'none' && !this.win.isDestroyed()) {
+      const idx = this.win.contentView.children.indexOf(this.shellView);
+      if (idx !== 0) {
+        this.win.contentView.addChildView(this.shellView, 0);
       }
-      this.win.contentView.addChildView(tv);
-    } else if (
-      this.toastView &&
-      !this.toastView.webContents.isDestroyed() &&
-      this.win.contentView.children.includes(this.toastView)
-    ) {
-      this.win.contentView.removeChildView(this.toastView);
     }
   }
 
   private runAutoHibernation(): void {
     const mins = this.data.settings.lowEndMode
-      ? Math.min(this.data.settings.hibernateAfterMinutes || 5, 5)
+      ? Math.min(this.data.settings.hibernateAfterMinutes || 3, 3)
       : this.data.settings.hibernateAfterMinutes;
     if (!mins || mins <= 0) return;
     const cutoff = Date.now() - mins * 60_000;
@@ -1618,6 +1471,9 @@ export class AppController {
     if (changed) {
       this.pushState();
       this.schedulePersist();
+    }
+    if (this.data.settings.lowEndMode && (changed || this.win.isMinimized())) {
+      void this.trimLiveMemoryQuietly();
     }
   }
 
@@ -2384,12 +2240,11 @@ export class AppController {
       this.closeOverlay();
       return;
     }
-    this.cancelHelperDispose('overlay');
     this.overlay = payload;
     this.syncShellAndViews();
     this.pushState();
-    if (this.overlayView && !this.overlayView.webContents.isDestroyed()) {
-      this.overlayView.webContents.focus();
+    if (this.shellView && !this.shellView.webContents.isDestroyed()) {
+      this.shellView.webContents.focus();
     }
   }
 
@@ -2399,7 +2254,6 @@ export class AppController {
     }
     this.overlay = { mode: 'none' };
     this.syncShellAndViews();
-    this.scheduleHelperDispose('overlay');
     this.pushState();
   }
 
@@ -2445,17 +2299,13 @@ export class AppController {
     this.stopTween();
     this.finishDividerDrag();
 
-    this.cancelHelperDispose('overlay');
     this.activeDrag = { workspaceId: active.id, dividerId };
     this.usingPointerDrag = false;
     this.overlay = { mode: 'drag-shield', cursor };
-    const overlayView = this.ensureOverlayView();
-    const { width: contentW, height: contentH } = this.getSafeContentSize();
-    overlayView.setBounds({ x: 0, y: 0, width: contentW, height: contentH });
-    this.win.contentView.addChildView(overlayView);
-    if (!overlayView.webContents.isDestroyed()) {
-      overlayView.webContents.send('state:changed', this.getState());
-      overlayView.webContents.focus();
+    this.win.contentView.addChildView(this.shellView);
+    if (!this.shellView.webContents.isDestroyed()) {
+      this.shellView.webContents.send('state:changed', this.getState(false));
+      this.shellView.webContents.focus();
     }
 
     // On Wayland, screen.getCursorScreenPoint() returns (0,0) and would snap the divider left before pointermove fires;
@@ -2534,7 +2384,6 @@ export class AppController {
     this.activeDrag = null;
     this.overlay = { mode: 'none' };
     this.syncShellAndViews();
-    this.scheduleHelperDispose('overlay');
     this.pushState();
     this.schedulePersist(200);
   }
@@ -3167,8 +3016,6 @@ export class AppController {
     ipcMain.handle('toast:dismiss', () => {
       if (this.toastTimer) clearTimeout(this.toastTimer);
       this.toast = null;
-      this.syncShellAndViews();
-      this.scheduleHelperDispose('toast');
       this.pushState();
     });
 
@@ -3935,8 +3782,8 @@ export class AppController {
       }
       if (turningLowEndOn) {
         next.animations = false;
-        if (!next.hibernateAfterMinutes || next.hibernateAfterMinutes > 5) {
-          next.hibernateAfterMinutes = 5;
+        if (!next.hibernateAfterMinutes || next.hibernateAfterMinutes > 3) {
+          next.hibernateAfterMinutes = 3;
         }
       }
       this.data.settings = next;

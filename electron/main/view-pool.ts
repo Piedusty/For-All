@@ -18,6 +18,35 @@ const DARK_CSS_CONTENT = `
   img, video, picture, canvas, iframe, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
 `;
 
+export async function purgeWebContentsMemory(wc: Electron.WebContents): Promise<boolean> {
+  if (!wc || wc.isDestroyed() || wc.isDevToolsOpened()) return false;
+  let attachedHere = false;
+  try {
+    if (!wc.debugger.isAttached()) {
+      wc.debugger.attach('1.3');
+      attachedHere = true;
+    } else {
+      return false;
+    }
+    // Note: avoid Memory.forciblyPurgeJavaScriptMemory — it SIGSEGVs (exit 139) in Electron 43
+    // when called during an in-flight IPC/JS promise. HeapProfiler.collectGarbage + critical
+    // memory pressure reclaims the same V8/Blink memory safely across repeated calls.
+    await wc.debugger.sendCommand('HeapProfiler.collectGarbage');
+    await wc.debugger.sendCommand('Memory.simulatePressureNotification', { level: 'critical' });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (attachedHere && !wc.isDestroyed()) {
+      try {
+        wc.debugger.detach();
+      } catch {
+        // ignore detach errors on torn-down views
+      }
+    }
+  }
+}
+
 export class ViewPool {
   private views = new Map<string, WebContentsView>();
   private lastBounds = new WeakMap<WebContentsView, Rect>();
@@ -456,6 +485,18 @@ export class ViewPool {
     } catch {
       // ignore
     }
+  }
+
+  async purgeLiveViewsMemory(): Promise<number> {
+    let purged = 0;
+    for (const view of [...this.views.values()]) {
+      if (!view.webContents.isDestroyed()) {
+        if (await purgeWebContentsMemory(view.webContents)) {
+          purged++;
+        }
+      }
+    }
+    return purged;
   }
 
   disposeView(instanceId: string): void {

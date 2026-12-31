@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import './overlay.css';
 import {
   ALL_TOOLBAR_TOOL_IDS,
   DEFAULT_TOOLBAR_PINNED_IDS,
@@ -67,7 +68,12 @@ import {
 import { getProviderLogo } from '../shared/providerLogos';
 import { useThemeVars } from '../shared/useThemeVars';
 
-export const OverlayApp: React.FC = () => {
+export const OverlayApp: React.FC<{ hostState?: AppState }> = ({ hostState }) => {
+  if (hostState) return <OverlayRouter state={hostState} />;
+  return <StandaloneOverlayApp />;
+};
+
+const StandaloneOverlayApp: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null);
 
   useEffect(() => {
@@ -100,14 +106,19 @@ export const OverlayApp: React.FC = () => {
     state?.settings.lowEndMode ?? false
   );
 
+  if (!state) return null;
+  return <OverlayRouter state={state} />;
+};
+
+const OverlayRouter: React.FC<{ state: AppState }> = ({ state }) => {
   // Always release hotkey recording lock when overlay closes/changes mode
   useEffect(() => {
-    if (state?.overlay.mode !== 'settings') {
+    if (state.overlay.mode !== 'settings') {
       window.forAll.setHotkeyRecording(false);
     }
-  }, [state?.overlay.mode]);
+  }, [state.overlay.mode]);
 
-  if (!state || state.overlay.mode === 'none') return null;
+  if (state.overlay.mode === 'none') return null;
 
   const { overlay } = state;
 
@@ -2249,7 +2260,7 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                     <div>
                       <div className="setting-title">Low-End PC Optimization Mode</div>
                       <div className="setting-desc">
-                        Immediately sleeps hidden tabs, destroys hidden overlay/toast renderers, clears HTTP caches, disables animations & shadows, slows RAM polling to 15s, sets auto-hibernate to 5m, and applies Chromium V8/cache flags on relaunch — keeps 100% of features
+                        Uses unified single-renderer chrome (zero extra overlay/toast processes), immediately sleeps hidden tabs, purges V8/Blink JS heaps &amp; HTTP/code caches on live views and main process, disables animations, slows RAM polling to 15s, sets auto-hibernate to 3m, and applies stronger Chromium engine limits on relaunch — keeps 100% of features
                       </div>
                     </div>
                     <Toggle
@@ -2264,13 +2275,13 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                   {state.settings.lowEndMode && (
                     <div className="info-callout" style={{ margin: '8px 0' }}>
                       <div>
-                        <strong>Active now:</strong> Hidden helper views destroyed on close · Auto-hibernate 5m · Polling 15s · Animations & shadows OFF.
+                        <strong>Active now:</strong> Single-renderer chrome · Live V8/Blink GC &amp; cache purge · Auto-hibernate 3m · Polling 15s · Animations OFF.
                       </div>
                       <div style={{ marginTop: 4 }}>
                         {state.lowEndActiveAtBoot ? (
-                          <span>✓ Chromium engine flags active (low-end device mode, V8 heap cap 384 MB, 3-renderer limit, 50 MB disk cache, no smooth-scroll).</span>
+                          <span>✓ Chromium engine flags active (low-end device mode, V8 heap cap 256 MB, 2-renderer limit, 32 MB disk cache, 1 raster thread, no smooth-scroll).</span>
                         ) : (
-                          <span>Relaunch once to activate Chromium low-memory engine flags (V8 384 MB cap, 3-renderer limit, 50 MB cache cap).</span>
+                          <span>Relaunch once to activate Chromium low-memory engine flags (V8 256 MB cap, 2-renderer limit, 32 MB cache cap, 1 raster thread).</span>
                         )}
                       </div>
                     </div>
@@ -2366,6 +2377,7 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                       }
                     >
                       <option value={0}>Off</option>
+                      <option value={3}>After 3 minutes</option>
                       <option value={5}>After 5 minutes</option>
                       <option value={10}>After 10 minutes</option>
                       <option value={15}>After 15 minutes</option>

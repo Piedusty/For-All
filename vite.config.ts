@@ -13,8 +13,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         shell: path.resolve(__dirname, 'src/shell.html'),
-        overlay: path.resolve(__dirname, 'src/overlay.html'),
-        toast: path.resolve(__dirname, 'src/toast.html'),
         snip: path.resolve(__dirname, 'src/snip.html'),
       },
     },

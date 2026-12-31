@@ -1,4 +1,4 @@
-html,
+html.overlay-html,
 body.overlay-body,
 body.overlay-body #root {
   background: transparent !important;
