@@ -56,6 +56,7 @@
 [data-low-end="on"] *::after {
   transition: none !important;
   animation: none !important;
+  animation-delay: 0ms !important;
   scroll-behavior: auto !important;
 }
 
@@ -63,10 +64,14 @@
   --shadow-lg: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 
+/* Honor OS Reduced Motion strictly when user chooses "Follow System" (default 'on' lets Fluid Animations run even if Windows VisualFX is disabled) */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  [data-anim-mode="system"] *,
+  [data-anim-mode="system"] *::before,
+  [data-anim-mode="system"] *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
   }
 }
 

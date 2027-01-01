@@ -46,6 +46,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   openExternalLinksInTab: true,
   confirmCloseWorkspace: false,
   animations: true,
+  animationsMode: 'on',
   lowEndMode: false,
   globalSnipHotkey: true,
   minimizeToTray: false,
@@ -364,6 +365,14 @@ export class PersistenceStore {
           globalSnipHotkey:
             (parsed.version ?? 1) < 3 ? true : rawSettings.globalSnipHotkey ?? true,
           minimizeToTray: rawSettings.minimizeToTray ?? false,
+          animationsMode:
+            rawSettings.animationsMode === 'on' ||
+            rawSettings.animationsMode === 'system' ||
+            rawSettings.animationsMode === 'off'
+              ? rawSettings.animationsMode
+              : rawSettings.animations === false
+                ? 'off'
+                : 'on',
           hotkeys: { ...DEFAULT_HOTKEYS, ...(rawSettings.hotkeys || {}) },
           toolbarPinnedIds: migratedPinned,
           neverHibernateProviderIds: Array.isArray(rawSettings.neverHibernateProviderIds)

@@ -171,6 +171,7 @@ export interface AppSettings {
   openExternalLinksInTab: boolean;
   confirmCloseWorkspace: boolean;
   animations: boolean;
+  animationsMode?: 'on' | 'system' | 'off';
   lowEndMode: boolean;
   lowEndEngineFlagsApplied?: boolean;
   globalSnipHotkey: boolean;
@@ -344,7 +345,7 @@ export interface ForAllBridge {
   activateTopTab: (tabId: string) => Promise<void>;
   closeTopTab: (tabId: string) => Promise<void>;
   reorderTopTabs: (fromIndex: number, toIndex: number) => Promise<void>;
-  createAiTab: (providerId: string, opts?: { accountLabel?: string; assignWorkspaceSlot?: { workspaceId: string; slotIndex: number }; url?: string; name?: string }) => Promise<string | null>;
+  createAiTab: (providerId: string, opts?: { accountLabel?: string; separateAccount?: boolean; assignWorkspaceSlot?: { workspaceId: string; slotIndex: number }; url?: string; name?: string }) => Promise<string | null>;
   createWebTab: (url: string, title?: string) => Promise<string | null>;
   createWorkspace: (opts?: { name?: string; layout?: LayoutMode; slotInstanceIds?: (string | null)[]; presetId?: string }) => Promise<string>;
   switchModeQuick: (target: 'single' | LayoutMode) => Promise<void>;
@@ -389,7 +390,7 @@ export interface ForAllBridge {
   setBroadcastTargets: (ids: string[]) => Promise<void>;
   copyPrompt: (text: string) => Promise<void>;
   pastePromptToActive: (text: string) => Promise<void>;
-  broadcastPaste: (text: string, targetIds: string[], autoSend?: boolean) => Promise<{ pastedCount: number }>;
+  broadcastPaste: (text: string, targetIds: string[], autoSend?: boolean) => Promise<{ pastedCount: number; skippedCount?: number }>;
   sendToOptimizerAi: (metaPrompt: string, providerId: string) => Promise<void>;
   setHotkeyRecording: (active: boolean) => void;
   saveCustomPrompt: (prompt: Omit<PromptItem, 'id' | 'builtin'> & { id?: string }) => Promise<void>;

@@ -166,7 +166,8 @@ export const ShellApp: React.FC = () => {
     state?.settings.themeAppearance,
     state?.systemPrefersDark ?? true,
     state?.settings.animations ?? true,
-    state?.settings.lowEndMode ?? false
+    state?.settings.lowEndMode ?? false,
+    state?.settings.animationsMode
   );
 
   const activeTab = useMemo(() => {
@@ -292,8 +293,17 @@ export const ShellApp: React.FC = () => {
     const prefersReduced =
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const animMode =
+      state.settings.animationsMode === 'on' ||
+      state.settings.animationsMode === 'system' ||
+      state.settings.animationsMode === 'off'
+        ? state.settings.animationsMode
+        : state.settings.animations === false
+          ? 'off'
+          : 'on';
     const animEnabled =
-      state.settings.animations && !state.settings.lowEndMode && !prefersReduced;
+      !state.settings.lowEndMode &&
+      (animMode === 'on' || (animMode === 'system' && !prefersReduced));
 
     if (!animEnabled) {
       setBarAnimating(false);
@@ -431,7 +441,7 @@ export const ShellApp: React.FC = () => {
       barAnimsRef.current = [];
       setBarAnimating(false);
     }, 430);
-  }, [state?.tabBarCollapsed, state?.settings.animations, state?.settings.lowEndMode]);
+  }, [state?.tabBarCollapsed, state?.settings.animations, state?.settings.animationsMode, state?.settings.lowEndMode]);
 
   const handleOptimizeMemory = async () => {
     if (optimizingMem) return;
@@ -1176,7 +1186,7 @@ export const ShellApp: React.FC = () => {
           {state.miniMode && (
             <button
               type="button"
-              className="tb-btn active"
+              className="tb-btn tb-mini-exit active"
               title="Expand back from Mini Companion Mode"
               onClick={() => window.forAll.toggleMiniMode(false)}
             >

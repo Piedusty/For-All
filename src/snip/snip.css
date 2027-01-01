@@ -60,9 +60,12 @@ body,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  [data-anim-mode="system"] *,
+  [data-anim-mode="system"] *::before,
+  [data-anim-mode="system"] *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
   }
 }
 

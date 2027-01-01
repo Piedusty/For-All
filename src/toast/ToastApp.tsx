@@ -22,7 +22,8 @@ export const ToastApp: React.FC = () => {
     state?.settings.themeAppearance,
     state?.systemPrefersDark ?? true,
     state?.settings.animations ?? true,
-    state?.settings.lowEndMode ?? false
+    state?.settings.lowEndMode ?? false,
+    state?.settings.animationsMode
   );
 
   if (!state?.toast) return null;

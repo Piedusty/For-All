@@ -71,6 +71,8 @@ body.overlay-body #root {
 .ov-modal.settings-shell {
   width: min(920px, 95vw);
   height: min(610px, 86vh);
+  background-clip: padding-box;
+  isolation: isolate;
 }
 
 .ov-head {
@@ -188,6 +190,8 @@ body.overlay-body #root {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  overflow-y: auto;
+  border-bottom-left-radius: 17px;
 }
 
 .settings-nav-btn {
@@ -226,12 +230,24 @@ body.overlay-body #root {
 .settings-pane {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   scroll-behavior: smooth;
-  padding: 18px 22px;
+  padding: 18px 22px 24px 22px;
   display: flex;
   flex-direction: column;
   gap: 18px;
+  border-bottom-right-radius: 17px;
+}
+
+.settings-pane > * {
+  flex-shrink: 0;
+}
+
+.settings-pane::-webkit-scrollbar-corner,
+.cmd-list::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 [data-anim="on"] .settings-pane > * {
@@ -339,6 +355,19 @@ body.overlay-body #root {
   background: var(--strip-bg);
 }
 
+.appearance-segment.compact {
+  display: inline-grid;
+  grid-template-columns: repeat(3, auto);
+  flex-shrink: 0;
+}
+
+.appearance-segment.compact .appearance-seg-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 11.8px;
+  white-space: nowrap;
+}
+
 .appearance-seg-btn {
   height: 38px;
   display: flex;
@@ -393,7 +422,7 @@ body.overlay-body #root {
 }
 
 .theme-card-btn {
-  flex: 0 0 92px;
+  flex: 0 0 104px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -506,10 +535,13 @@ body.overlay-body #root {
 }
 
 .theme-card-name {
-  font-size: 11.5px;
+  font-size: 11.2px;
   font-weight: 500;
   text-align: center;
   line-height: 1.25;
+  max-width: 100%;
+  padding: 0 2px;
+  overflow-wrap: break-word;
 }
 
 /* ── Toggle Switch ── */
@@ -796,11 +828,13 @@ body.overlay-body #root {
   gap: 3px;
   max-height: 380px;
   overflow-y: auto;
+  overflow-x: hidden;
   scroll-behavior: smooth;
 }
 
 .cmd-item {
   width: 100%;
+  min-width: 0;
   text-align: left;
   padding: 9px 11px;
   border-radius: 9px;
@@ -810,6 +844,13 @@ body.overlay-body #root {
   gap: 10px;
   color: var(--text);
   transition: background 130ms var(--ease-fluid), transform 160ms var(--ease-spring);
+}
+
+.cmd-item > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cmd-item:hover,
@@ -825,6 +866,7 @@ body.overlay-body #root {
 .cmd-meta {
   font-size: 11px;
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .cat-pills {

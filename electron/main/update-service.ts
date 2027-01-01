@@ -26,8 +26,14 @@ interface GitHubRelease {
 }
 
 export function normalizeRepoSlug(raw: string | undefined): string {
-  const clean = (raw || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  const safe = typeof raw === 'string' ? raw : '';
+  const clean = safe.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean) ? clean : DEFAULT_UPDATE_REPO;
+}
+
+function isValidRepoSlug(raw: string): boolean {
+  const clean = raw.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean);
 }
 
 export function parseSemver(ver: string): [number, number, number] {
@@ -66,6 +72,7 @@ function httpsGetJson(url: string, maxRedirects = 5): Promise<GitHubRelease> {
         headers: {
           'User-Agent': `ForAll-Updater/${app.getVersion()}`,
           Accept: 'application/vnd.github+json',
+          'Cache-Control': 'no-cache',
         },
         timeout: 12_000,
       },
@@ -217,6 +224,7 @@ export class UpdateService {
   private onChange: (next: UpdateState) => void;
   private selectedAsset: GitHubAsset | null = null;
   private busy = false;
+  private checkSeq = 0;
 
   constructor(onChange: (next: UpdateState) => void) {
     this.onChange = onChange;
@@ -238,17 +246,39 @@ export class UpdateService {
   }
 
   async check(repoSlug?: string, quiet = false): Promise<UpdateState> {
-    if (this.busy) return this.getState();
+    if (typeof repoSlug === 'string' && repoSlug.trim().length > 0 && !isValidRepoSlug(repoSlug)) {
+      if (!quiet) {
+        this.setState({
+          status: 'error',
+          repo: repoSlug.trim(),
+          lastCheckedAt: Date.now(),
+          error: 'Invalid GitHub repository format. Expected "owner/repo".',
+        });
+      }
+      return this.getState();
+    }
+    const cleanInput = typeof repoSlug === 'string' && repoSlug.trim().length > 0 ? repoSlug : this.state.repo;
+    const repo = normalizeRepoSlug(cleanInput);
+    // Allow a manual check to supersede an older in-flight check so it never returns stale 'up-to-date'
+    if (this.busy && quiet) return this.getState();
+    const mySeq = ++this.checkSeq;
     this.busy = true;
-    const repo = normalizeRepoSlug(repoSlug || this.state.repo);
+    this.selectedAsset = null;
     this.setState({
       status: 'checking',
       repo,
+      latestVersion: undefined,
+      releaseName: undefined,
+      releaseNotes: undefined,
+      assetName: undefined,
+      assetSizeBytes: undefined,
+      assetDownloadUrl: undefined,
       error: undefined,
       downloadProgress: 0,
     });
     try {
       const release = await httpsGetJson(`https://api.github.com/repos/${repo}/releases/latest`);
+      if (mySeq !== this.checkSeq) return this.getState();
       const latestRaw = (release.tag_name || release.name || '').trim();
       const latestVersion = latestRaw.replace(/^v/i, '');
       if (!latestVersion) {
@@ -272,6 +302,7 @@ export class UpdateService {
         error: undefined,
       });
     } catch (err) {
+      if (mySeq !== this.checkSeq) return this.getState();
       if (!quiet) {
         this.setState({
           status: 'error',
@@ -287,7 +318,9 @@ export class UpdateService {
         });
       }
     } finally {
-      this.busy = false;
+      if (mySeq === this.checkSeq) {
+        this.busy = false;
+      }
     }
     return this.getState();
   }

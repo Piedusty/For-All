@@ -66,7 +66,7 @@ import {
   IconZap,
 } from '../shared/Icons';
 import { getProviderLogo } from '../shared/providerLogos';
-import { useThemeVars } from '../shared/useThemeVars';
+import { resolveAnimationsMode, useSystemReducedMotion, useThemeVars } from '../shared/useThemeVars';
 
 export const OverlayApp: React.FC<{ hostState?: AppState }> = ({ hostState }) => {
   if (hostState) return <OverlayRouter state={hostState} />;
@@ -103,7 +103,8 @@ const StandaloneOverlayApp: React.FC = () => {
     state?.settings.themeAppearance,
     state?.systemPrefersDark ?? true,
     state?.settings.animations ?? true,
-    state?.settings.lowEndMode ?? false
+    state?.settings.lowEndMode ?? false,
+    state?.settings.animationsMode
   );
 
   if (!state) return null;
@@ -1508,6 +1509,7 @@ const LauncherModal: React.FC<{ state: AppState }> = ({ state }) => {
                     className="provider-card"
                     onClick={() => {
                       window.forAll.createAiTab(p.id, {
+                        separateAccount: newAcctMode,
                         accountLabel: newAcctMode ? `Account ${Date.now().toString().slice(-3)}` : undefined,
                       });
                       window.forAll.closeOverlay();
@@ -2000,6 +2002,8 @@ const SlotPickerModal: React.FC<{ state: AppState; workspaceId: string; slotInde
 type SettingsTab = 'appearance' | 'performance' | 'hotkeys' | 'optimizer' | 'workspaces' | 'updates';
 
 const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
+  const osReducedMotion = useSystemReducedMotion();
+  const animMode = resolveAnimationsMode(state.settings.animations, state.settings.animationsMode);
   const [tab, setTab] = useState<SettingsTab>(state.overlay.settingsTab || 'appearance');
   const [repoDraft, setRepoDraft] = useState(state.settings.updateRepo || 'Piedusty/For-All');
 
@@ -2132,7 +2136,7 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
             </button>
           </nav>
 
-          <div className="settings-pane">
+          <div key={tab} className="settings-pane">
             {tab === 'appearance' && (
               <>
                 <div>
@@ -2200,21 +2204,40 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                   <div>
                     <div className="setting-title">Fluid Smooth Animations</div>
                     <div className="setting-desc">
-                      Smooth spring transitions on tabs, modals, toolbars, and toasts
+                      Smooth spring transitions on tabs, logo hop, modals, toolbars &amp; toasts
+                      {osReducedMotion && animMode === 'on' && !state.settings.lowEndMode
+                        ? ' · Windows Reduced Motion is active (overridden by Always On)'
+                        : osReducedMotion && animMode === 'system'
+                          ? ' · Paused because Windows Visual Effects / Reduced Motion is off'
+                          : ''}
                     </div>
                   </div>
-                  <Toggle
-                    label="Fluid Smooth Animations"
-                    on={state.settings.animations && !state.settings.lowEndMode}
-                    onToggle={() =>
-                      window.forAll.updateSettings({
-                        animations: !state.settings.animations,
-                        ...(state.settings.lowEndMode && !state.settings.animations
-                          ? { lowEndMode: false }
-                          : {}),
-                      })
-                    }
-                  />
+                  <div className="appearance-segment compact" role="group" aria-label="Animation Mode">
+                    {(
+                      [
+                        ['on', 'Always On'],
+                        ['system', 'Follow OS'],
+                        ['off', 'Off'],
+                      ] as const
+                    ).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`appearance-seg-btn ${animMode === m && !state.settings.lowEndMode ? 'active' : ''}`}
+                        onClick={() =>
+                          window.forAll.updateSettings({
+                            animationsMode: m,
+                            animations: m !== 'off',
+                            ...(state.settings.lowEndMode && m !== 'off'
+                              ? { lowEndMode: false }
+                              : {}),
+                          })
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div>
@@ -2629,6 +2652,21 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                     onToggle={() =>
                       window.forAll.updateSettings({
                         openExternalLinksInTab: !state.settings.openExternalLinksInTab,
+                      })
+                    }
+                  />
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <div className="setting-title">Confirm Before Closing Split Workspace</div>
+                    <div className="setting-desc">Shows a confirmation dialog when closing a multi-AI workspace tab</div>
+                  </div>
+                  <Toggle
+                    label="Confirm Before Closing Split Workspace"
+                    on={Boolean(state.settings.confirmCloseWorkspace)}
+                    onToggle={() =>
+                      window.forAll.updateSettings({
+                        confirmCloseWorkspace: !state.settings.confirmCloseWorkspace,
                       })
                     }
                   />

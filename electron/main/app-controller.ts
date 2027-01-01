@@ -395,6 +395,7 @@ export class AppController {
   private syncScrollLastActiveAt = 0;
   private miniMode = false;
   private preMiniBounds: Rect | null = null;
+  private preMiniMaximized = false;
   private preMiniTabCollapsed = false;
 
   constructor(store: PersistenceStore, lowEndActiveAtBoot = false) {
@@ -404,12 +405,30 @@ export class AppController {
     this.focusedInstanceId = this.getDefaultFocusedInstance();
   }
 
+  private clampBoundsToWorkArea(bounds: Rect): Rect {
+    const display = screen.getDisplayMatching(bounds);
+    const wa = display.workArea;
+    const width = Math.max(
+      Math.max(480, Math.min(CHROME.MIN_WINDOW_W, wa.width)),
+      Math.min(bounds.width, wa.width)
+    );
+    const height = Math.max(
+      Math.max(360, Math.min(CHROME.MIN_WINDOW_H, wa.height)),
+      Math.min(bounds.height, wa.height)
+    );
+    const maxX = wa.x + wa.width - width;
+    const maxY = wa.y + wa.height - height;
+    const x = Math.min(Math.max(bounds.x, wa.x), Math.max(wa.x, maxX));
+    const y = Math.min(Math.max(bounds.y, wa.y), Math.max(wa.y, maxY));
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  }
+
   start(): void {
     const iconPath = this.resolveIconPath();
     const saved = this.data.windowBounds;
     const primary = screen.getPrimaryDisplay().workArea;
-    const winW = Math.min(saved?.width || CHROME.DEFAULT_WINDOW_W, primary.width);
-    const winH = Math.min(saved?.height || CHROME.DEFAULT_WINDOW_H, primary.height);
+    let winW = Math.min(saved?.width || CHROME.DEFAULT_WINDOW_W, primary.width);
+    let winH = Math.min(saved?.height || CHROME.DEFAULT_WINDOW_H, primary.height);
     let winX = saved?.x;
     let winY = saved?.y;
     if (winX !== undefined && winY !== undefined) {
@@ -425,9 +444,18 @@ export class AppController {
       if (!visibleOnAnyDisplay) {
         winX = undefined;
         winY = undefined;
+      } else {
+        const clamped = this.clampBoundsToWorkArea({ x: winX, y: winY, width: winW, height: winH });
+        winX = clamped.x;
+        winY = clamped.y;
+        winW = clamped.width;
+        winH = clamped.height;
       }
     }
 
+    const initAppearance = this.data.settings.themeAppearance || 'dark';
+    nativeTheme.themeSource =
+      initAppearance === 'light' ? 'light' : initAppearance === 'dark' ? 'dark' : 'system';
     const stripBg = this.getStripBgColor();
     // Clamp minimum window size to display workArea so scaled ChromeOS Flex laptops never clip off-screen!
     const minW = Math.max(480, Math.min(CHROME.MIN_WINDOW_W, primary.width));
@@ -689,6 +717,9 @@ export class AppController {
   }
 
   private applyThemeBackground(): void {
+    const appearance = this.data.settings.themeAppearance || 'dark';
+    nativeTheme.themeSource =
+      appearance === 'light' ? 'light' : appearance === 'dark' ? 'dark' : 'system';
     const bg = this.getStripBgColor();
     if (!this.win.isDestroyed()) this.win.setBackgroundColor(bg);
     if (!this.shellView.webContents.isDestroyed()) {
@@ -1016,7 +1047,7 @@ export class AppController {
       if (this.preMiniBounds) {
         this.data.windowBounds = {
           ...this.preMiniBounds,
-          maximized: false,
+          maximized: this.preMiniMaximized,
         };
         this.schedulePersist(400);
       }
@@ -1807,8 +1838,10 @@ export class AppController {
     const primary = screen.getPrimaryDisplay().workArea;
 
     if (next) {
-      if (this.win.isMaximized()) this.win.unmaximize();
-      this.preMiniBounds = this.win.getBounds();
+      const wasMax = this.win.isMaximized();
+      this.preMiniMaximized = wasMax;
+      this.preMiniBounds = wasMax ? this.win.getNormalBounds() : this.win.getBounds();
+      if (wasMax) this.win.unmaximize();
       this.preMiniTabCollapsed = this.tabBarCollapsed;
       this.miniMode = true;
       this.tabBarCollapsed = true;
@@ -1822,16 +1855,22 @@ export class AppController {
         width: w,
         height: h,
       });
-      this.showToast('Mini Companion pinned on top — click Mini again to expand.', 'info');
+      this.showToast('Mini Companion pinned on top — click expand to restore.', 'info');
     } else {
+      const restoreMax = this.preMiniMaximized;
+      const restoreBounds = this.preMiniBounds;
       this.miniMode = false;
+      this.preMiniMaximized = false;
       this.tabBarCollapsed = this.preMiniTabCollapsed;
       this.win.setAlwaysOnTop(false);
       const minW = Math.max(480, Math.min(CHROME.MIN_WINDOW_W, primary.width));
       const minH = Math.max(360, Math.min(CHROME.MIN_WINDOW_H, primary.height));
       this.win.setMinimumSize(minW, minH);
-      if (this.preMiniBounds) {
-        this.win.setBounds(this.preMiniBounds);
+      if (restoreBounds) {
+        this.win.setBounds(this.clampBoundsToWorkArea(restoreBounds));
+      }
+      if (restoreMax) {
+        this.win.maximize();
       }
       this.preMiniBounds = null;
     }
@@ -1876,24 +1915,33 @@ export class AppController {
     providerId: string,
     opts?: {
       accountLabel?: string;
+      separateAccount?: boolean;
       assignWorkspaceSlot?: { workspaceId: string; slotIndex: number };
       url?: string;
       name?: string;
     }
   ): string {
+    const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
+    const isSeparate = Boolean(safeOpts?.separateAccount || safeOpts?.accountLabel);
+    const label =
+      typeof safeOpts?.accountLabel === 'string' && safeOpts.accountLabel.trim()
+        ? safeOpts.accountLabel.trim()
+        : isSeparate
+          ? `Account ${Date.now().toString().slice(-3)}`
+          : undefined;
     const inst = this.createInstanceRecord(providerId, {
-      accountLabel: opts?.accountLabel,
-      url: opts?.url,
-      name: opts?.name,
-      separateAccount: Boolean(opts?.accountLabel),
+      accountLabel: label,
+      url: typeof safeOpts?.url === 'string' ? safeOpts.url : undefined,
+      name: typeof safeOpts?.name === 'string' ? safeOpts.name : undefined,
+      separateAccount: isSeparate,
     });
 
-    if (opts?.assignWorkspaceSlot) {
+    if (safeOpts?.assignWorkspaceSlot) {
       const ws = this.data.topTabs.find(
         (t): t is WorkspaceTopTab =>
-          t.id === opts.assignWorkspaceSlot!.workspaceId && t.kind === 'workspace'
+          t.id === safeOpts.assignWorkspaceSlot!.workspaceId && t.kind === 'workspace'
       );
-      const slotIdx = opts.assignWorkspaceSlot.slotIndex;
+      const slotIdx = safeOpts.assignWorkspaceSlot.slotIndex;
       if (ws && Number.isInteger(slotIdx) && slotIdx >= 0 && slotIdx < LAYOUT_SLOT_COUNT[ws.layout]) {
         ws.slotInstanceIds[slotIdx] = inst.id;
         this.data.activeTopTabId = ws.id;
@@ -1993,6 +2041,29 @@ export class AppController {
   }
 
   private closeTopTab(tabId: string): void {
+    const idx = this.data.topTabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    const tab = this.data.topTabs[idx];
+    if (tab.kind === 'workspace' && this.data.settings.confirmCloseWorkspace) {
+      dialog
+        .showMessageBox(this.win, {
+          type: 'question',
+          buttons: ['Close Workspace', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+          title: 'Close Workspace?',
+          message: `Close split workspace "${tab.name}"?`,
+        })
+        .then((res) => {
+          if (res.response === 0) this.performCloseTopTab(tabId);
+        })
+        .catch(() => {});
+      return;
+    }
+    this.performCloseTopTab(tabId);
+  }
+
+  private performCloseTopTab(tabId: string): void {
     const idx = this.data.topTabs.findIndex((t) => t.id === tabId);
     if (idx === -1) return;
     this.stopTween();
@@ -2236,6 +2307,9 @@ export class AppController {
   }
 
   private openOverlay(payload: OverlayPayload): void {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof payload.mode !== 'string') {
+      return;
+    }
     if (payload.mode === 'none') {
       this.closeOverlay();
       return;
@@ -2607,10 +2681,11 @@ export class AppController {
       const display = screen.getDisplayMatching(this.win.getBounds());
       const wa = display.workArea;
       const cur = this.win.getBounds();
-      // Wayland display.workArea ignores GNOME dock/top-bar, so trust native isMaximized() on Wayland.
-      const looksFull = !this.isWayland && cur.width >= wa.width - 20 && cur.height >= wa.height - 20;
+      // Scope looksFull / manualMaximized strictly to Crostini/Sommelier; on Windows trust native isMaximized()!
+      const useCrostiniFallback = this.isCrostini && !this.isWayland;
+      const looksFull = useCrostiniFallback && cur.width >= wa.width - 20 && cur.height >= wa.height - 20;
 
-      if (this.win.isMaximized() || (!this.isWayland && (this.manualMaximized || looksFull))) {
+      if (this.win.isMaximized() || (useCrostiniFallback && (this.manualMaximized || looksFull))) {
         this.manualMaximized = false;
         this.isMaximized = false;
         if (this.win.isMaximized()) {
@@ -2625,11 +2700,10 @@ export class AppController {
         this.pushState();
       } else {
         this.preMaximizeBounds = { ...cur };
-        this.manualMaximized = !this.isWayland;
+        this.manualMaximized = useCrostiniFallback;
         this.isMaximized = true;
         this.win.maximize();
-        // Crostini/Sommelier fallback: if maximize() failed to expand window, force workArea bounds!
-        if (!this.isWayland) {
+        if (useCrostiniFallback) {
           setTimeout(() => {
             if (this.win.isDestroyed() || !this.manualMaximized) return;
             const after = this.win.getBounds();
@@ -2665,9 +2739,16 @@ export class AppController {
       this.pushState();
       this.schedulePersist();
     });
-    ipcMain.handle('tab:createAi', (_e, providerId: string, opts) =>
-      this.createAiTab(providerId, opts)
-    );
+    ipcMain.handle('tab:createAi', (_e, providerId: string, opts) => {
+      if (typeof providerId !== 'string' || !providerId.trim()) return null;
+      const safeOpts =
+        opts && typeof opts === 'object' && !Array.isArray(opts)
+          ? opts
+          : opts === true
+            ? { separateAccount: true }
+            : undefined;
+      return this.createAiTab(providerId, safeOpts);
+    });
     ipcMain.handle('tab:createWeb', (_e, url: string, title?: string) =>
       this.createWebTab(url, title)
     );
@@ -3043,15 +3124,18 @@ export class AppController {
 
     ipcMain.handle('broadcast:toggle', (_e, open?: boolean) => this.toggleBroadcastBar(open));
     ipcMain.handle('broadcast:targets', (_e, ids: string[]) => {
-      this.broadcastTargets = ids;
+      if (!Array.isArray(ids)) return;
+      this.broadcastTargets = ids.filter((id) => typeof id === 'string');
       this.pushState();
     });
     ipcMain.handle('prompt:copy', (_e, text: string) => {
+      if (typeof text !== 'string') return;
       clipboard.writeText(text);
       this.recordRecentPrompt(text);
       this.showToast('Prompt copied to clipboard.', 'success');
     });
     ipcMain.handle('prompt:pasteActive', (_e, text: string) => {
+      if (typeof text !== 'string') return;
       clipboard.writeText(text);
       this.recordRecentPrompt(text);
       this.closeOverlay();
@@ -3068,20 +3152,60 @@ export class AppController {
       this.showToast('Prompt copied — click a message box and press Ctrl+V.', 'info');
     });
     ipcMain.handle('prompt:broadcastPaste', async (_e, text: string, targetIds: string[], autoSend?: boolean) => {
+      if (typeof text !== 'string' || !Array.isArray(targetIds)) {
+        return { pastedCount: 0, skippedCount: 0 };
+      }
       clipboard.writeText(text);
       this.recordRecentPrompt(text);
       const shouldSend = autoSend ?? Boolean(this.data.settings.broadcastAutoSend);
       const visible = this.getVisibleInstanceIds();
       const eligible = targetIds.filter((id) => {
-        if (!visible.has(id)) return false;
+        if (typeof id !== 'string' || !visible.has(id)) return false;
         const inst = this.findInstance(id);
         return Boolean(inst && !inst.hibernated);
       });
+      const focusComposerJs = `(() => {
+        try {
+          if (location.hostname === 'accounts.google.com' && /rejected/i.test(location.pathname)) return false;
+          const isVisible = (el) => {
+            if (!el || el.disabled || el.readOnly) return false;
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return r.width > 40 && r.height > 14 && cs.visibility !== 'hidden' && cs.display !== 'none';
+          };
+          const active = document.activeElement;
+          if (active && (active.tagName === 'TEXTAREA' || active.isContentEditable || (active.tagName === 'INPUT' && /^(text|search|)$/i.test(active.type || ''))) && isVisible(active)) {
+            return true;
+          }
+          const sel = 'textarea:not([disabled]):not([readonly]), [contenteditable="true"]:not([contenteditable="false"]), [role="textbox"][contenteditable="true"], input[type="text"]:not([disabled]):not([readonly])';
+          const cands = Array.from(document.querySelectorAll(sel)).filter(isVisible);
+          if (!cands.length) return false;
+          const target = cands[cands.length - 1];
+          target.focus();
+          return true;
+        } catch {
+          return false;
+        }
+      })()`;
       let pastedCount = 0;
+      let skippedCount = 0;
       for (const id of eligible) {
         if (this.win.isDestroyed()) break;
         const v = this.viewPool.get(id);
-        if (!v || v.webContents.isDestroyed()) continue;
+        if (!v || v.webContents.isDestroyed()) {
+          skippedCount++;
+          continue;
+        }
+        let hasComposer = false;
+        try {
+          hasComposer = Boolean(await v.webContents.executeJavaScript(focusComposerJs, false));
+        } catch {
+          hasComposer = false;
+        }
+        if (!hasComposer) {
+          skippedCount++;
+          continue;
+        }
         v.webContents.focus();
         await new Promise((r) => setTimeout(r, 70));
         if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
@@ -3099,16 +3223,22 @@ export class AppController {
         await new Promise((r) => setTimeout(r, 50));
       }
       if (pastedCount === 0) {
-        this.showToast('Copied prompt! Select at least one active pane to broadcast.', 'warning');
+        this.showToast(
+          skippedCount > 0
+            ? `Copied prompt! No message box found in ${skippedCount} selected pane${skippedCount === 1 ? '' : 's'}.`
+            : 'Copied prompt! Select at least one active pane to broadcast.',
+          'warning'
+        );
       } else {
+        const skipNote = skippedCount > 0 ? ` (${skippedCount} skipped — no prompt box)` : '';
         this.showToast(
           shouldSend
-            ? `Pasted & sent to ${pastedCount} pane${pastedCount === 1 ? '' : 's'}.`
-            : `Copied & pasted into ${pastedCount} pane${pastedCount === 1 ? '' : 's'} (click Send in each AI).`,
+            ? `Pasted & sent to ${pastedCount} pane${pastedCount === 1 ? '' : 's'}${skipNote}.`
+            : `Copied & pasted into ${pastedCount} pane${pastedCount === 1 ? '' : 's'}${skipNote}.`,
           'success'
         );
       }
-      return { pastedCount };
+      return { pastedCount, skippedCount };
     });
     ipcMain.on('hotkeys:recording', (_e, active: boolean) => {
       this.hotkeyRecording = Boolean(active);
@@ -3356,10 +3486,12 @@ export class AppController {
       }
       return { ok: count > 0, count };
     });
-    ipcMain.handle('vault:updateTags', (_e, id: string, tags: string) => {
+    ipcMain.handle('vault:updateTags', (_e, id: string, tags: unknown) => {
+      if (typeof id !== 'string' || (typeof tags !== 'string' && !Array.isArray(tags))) return;
       const item = this.data.vaultFiles.find((f) => f.id === id);
       if (!item) return;
-      item.tags = tags.trim().slice(0, 160) || undefined;
+      const raw = typeof tags === 'string' ? tags : tags.filter((x): x is string => typeof x === 'string').join(', ');
+      item.tags = raw.trim().slice(0, 160) || undefined;
       this.pushState();
       this.schedulePersist();
     });
@@ -3525,9 +3657,15 @@ export class AppController {
 
     // Cross-AI Scratchpad / Answer Collector
     ipcMain.handle('scratchpad:add', (_e, card: Omit<ScratchpadCard, 'id' | 'createdAt'>) => {
+      if (!card || typeof card !== 'object' || Array.isArray(card)) return;
+      const content = typeof card.content === 'string' ? card.content : '';
+      if (!content.trim()) return;
       this.data.scratchpadCards.unshift({
-        ...card,
         id: makeId('card'),
+        title: typeof card.title === 'string' && card.title.trim() ? card.title.trim() : content.trim().slice(0, 40),
+        sourceAi: typeof card.sourceAi === 'string' && card.sourceAi.trim() ? card.sourceAi.trim() : 'Note',
+        accent: typeof card.accent === 'string' && card.accent.trim() ? card.accent.trim() : '#f3ad90',
+        content,
         createdAt: Date.now(),
       });
       this.data.scratchpadCards = this.data.scratchpadCards.slice(0, 40);
@@ -3699,7 +3837,10 @@ export class AppController {
     });
 
     ipcMain.handle('update:check', async (_e, repoOverride?: string) => {
-      const repo = repoOverride || this.data.settings.updateRepo;
+      const repo =
+        typeof repoOverride === 'string' && repoOverride.trim()
+          ? repoOverride.trim()
+          : this.data.settings.updateRepo;
       return this.updater.check(repo, false);
     });
     ipcMain.handle('update:download', async () => {
@@ -3768,13 +3909,19 @@ export class AppController {
     });
 
     ipcMain.handle('settings:update', (_e, patch: Partial<AppSettings>) => {
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
       const next: AppSettings = {
         ...this.data.settings,
         ...patch,
-        hotkeys: patch.hotkeys
+        hotkeys: patch.hotkeys && typeof patch.hotkeys === 'object'
           ? { ...this.data.settings.hotkeys, ...patch.hotkeys }
           : this.data.settings.hotkeys,
       };
+      if (patch.animationsMode === 'on' || patch.animationsMode === 'system' || patch.animationsMode === 'off') {
+        next.animations = patch.animationsMode !== 'off';
+      } else if (typeof patch.animations === 'boolean') {
+        next.animationsMode = patch.animations ? 'on' : 'off';
+      }
       // Low-end PC optimization mode automatically disables animations & trims idle memory
       const turningLowEndOn = patch.lowEndMode === true && !this.data.settings.lowEndMode;
       if (typeof next.hibernateAfterMinutes !== 'number' || !Number.isFinite(next.hibernateAfterMinutes) || next.hibernateAfterMinutes < 0) {
@@ -3782,6 +3929,7 @@ export class AppController {
       }
       if (turningLowEndOn) {
         next.animations = false;
+        next.animationsMode = 'off';
         if (!next.hibernateAfterMinutes || next.hibernateAfterMinutes > 3) {
           next.hibernateAfterMinutes = 3;
         }

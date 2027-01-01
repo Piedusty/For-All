@@ -13,8 +13,11 @@ export interface ViewPoolCallbacks {
   getOpenExternalInTab: () => boolean;
 }
 
+/* Invert a white root canvas + light scrollbar -> #141414 dark canvas + dark scrollbar + crisp light text
+ * (previously background:#111111 / color-scheme:dark got inverted into light gray + bright white scrollbar!). */
 const DARK_CSS_CONTENT = `
-  html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111111 !important; }
+  :root, html { color-scheme: light !important; background: #ffffff !important; filter: invert(0.92) hue-rotate(180deg) !important; min-height: 100%; }
+  body { background: #ffffff !important; color: #111111 !important; }
   img, video, picture, canvas, iframe, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
 `;
 

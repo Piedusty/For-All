@@ -80,10 +80,14 @@ export function findAntigravityCliExecutable(): string | null {
   const candidates =
     process.platform === 'win32'
       ? [
+          path.join(home, '.gemini', 'bin', 'agy.exe'),
+          path.join(home, '.antigravity', 'bin', 'agy.exe'),
           process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'agy', 'agy.exe') : '',
+          process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'agy', 'agy.exe') : '',
           path.join(home, '.local', 'bin', 'agy.exe'),
         ]
       : [
+          path.join(home, '.gemini', 'bin', 'agy'),
           path.join(home, '.local', 'bin', 'agy'),
           path.join(home, '.antigravity', 'bin', 'agy'),
           '/usr/local/bin/agy',
