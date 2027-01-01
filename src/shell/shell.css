@@ -292,7 +292,6 @@ body,
 
 .shell-root.mini-mode .brand-mark {
   left: 6px;
-  top: 5px;
   width: 28px;
   height: 28px;
   overflow: visible;
@@ -308,25 +307,27 @@ body,
   padding: 0 6px;
 }
 
-/* Keep toasts strictly below the toolbar in Mini Mode so they never block controls */
+/* Keep toasts strictly inside the 38px toolbar in Mini Mode so they sit ABOVE the native WebContentsView
+ * while leaving the left A icon and right expand/settings/window buttons completely uncovered. */
 .shell-root.mini-mode .toolbar-toast {
-  top: 44px;
-  transform: translateX(-50%);
-  max-width: calc(100% - 14px);
-  height: auto;
-  min-height: 28px;
-  padding: 6px 10px;
-  white-space: normal;
-  line-height: 1.25;
+  left: 38px;
+  right: 196px;
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: none;
+  height: 26px;
+  padding: 0 6px 0 8px;
+  gap: 5px;
+  font-size: 10.8px;
 }
 
 [data-anim="on"] .shell-root.mini-mode .toolbar-toast {
-  animation: toolbarToastMiniIn 210ms var(--ease-spring) both;
+  animation: toolbarToastMiniIn 190ms var(--ease-spring) both;
 }
 
 @keyframes toolbarToastMiniIn {
-  from { opacity: 0; transform: translate(-50%, -6px) scale(0.95); }
-  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  from { opacity: 0; transform: translateY(-62%) scale(0.96); }
+  to { opacity: 1; transform: translateY(-50%) scale(1); }
 }
 
 /* Unified zero-extra-process Toasts (toolbar pill when AI views sit on top; floating pill over modals) */

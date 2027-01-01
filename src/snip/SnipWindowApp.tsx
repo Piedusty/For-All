@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Rect } from '../../shared/types';
+import { resolveAnimationsMode, useSystemReducedMotion } from '../shared/useThemeVars';
 
 type ToolId = 'crop' | 'arrow' | 'box' | 'pen' | 'blur' | 'text';
 
@@ -75,6 +76,44 @@ export const SnipWindowApp: React.FC = () => {
       window.removeEventListener('mouseup', onUp);
     };
   }, []);
+
+  const osReduced = useSystemReducedMotion();
+  const [animPrefs, setAnimPrefs] = useState<{ animations: boolean; animationsMode?: 'on' | 'system' | 'off'; lowEndMode: boolean }>({
+    animations: true,
+    animationsMode: 'on',
+    lowEndMode: false,
+  });
+
+  useEffect(() => {
+    window.forAll.getState?.().then((s) => {
+      if (!s?.settings) return;
+      setAnimPrefs({
+        animations: s.settings.animations ?? true,
+        animationsMode: s.settings.animationsMode,
+        lowEndMode: s.settings.lowEndMode ?? false,
+      });
+    }).catch(() => {});
+    const unState = window.forAll.onStateChanged?.((s) => {
+      if (!s?.settings) return;
+      setAnimPrefs({
+        animations: s.settings.animations ?? true,
+        animationsMode: s.settings.animationsMode,
+        lowEndMode: s.settings.lowEndMode ?? false,
+      });
+    });
+    return () => {
+      unState?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const mode = resolveAnimationsMode(animPrefs.animations, animPrefs.animationsMode);
+    const effectiveOn = !animPrefs.lowEndMode && (mode === 'on' || (mode === 'system' && !osReduced));
+    const root = document.documentElement;
+    root.setAttribute('data-anim-mode', mode);
+    root.setAttribute('data-anim', effectiveOn ? 'on' : 'off');
+    root.setAttribute('data-low-end', animPrefs.lowEndMode ? 'on' : 'off');
+  }, [animPrefs, osReduced]);
 
   useEffect(() => {
     window.forAll.getSnipFrame().then((f) => {

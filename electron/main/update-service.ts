@@ -147,6 +147,13 @@ function downloadFile(
         fs.mkdirSync(path.dirname(destPath), { recursive: true });
         const tmpPath = `${destPath}.part`;
         const ws = fs.createWriteStream(tmpPath);
+        let cleaned = false;
+        const cleanupTemp = () => {
+          if (cleaned) return;
+          cleaned = true;
+          try { ws.destroy(); } catch { /* ignore */ }
+          try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+        };
         res.on('data', (chunk: Buffer) => {
           received += chunk.length;
           if (total > 0) {
@@ -157,24 +164,29 @@ function downloadFile(
             }
           }
         });
+        res.on('error', (err) => {
+          cleanupTemp();
+          reject(err);
+        });
+        req.on('error', cleanupTemp);
+        req.on('timeout', cleanupTemp);
         res.pipe(ws);
         ws.on('finish', () => {
+          if (cleaned) return;
           ws.close(() => {
             try {
               fs.renameSync(tmpPath, destPath);
+              cleaned = true;
               onProgress(100);
               resolve();
             } catch (e) {
+              cleanupTemp();
               reject(e);
             }
           });
         });
         ws.on('error', (err) => {
-          try {
-            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-          } catch {
-            // ignore
-          }
+          cleanupTemp();
           reject(err);
         });
       }
@@ -386,10 +398,17 @@ export class UpdateService {
     }
 
     if (process.platform === 'win32') {
+      const installDir = path.dirname(process.execPath);
+      const isPerMachine = /\\Program Files( \(x86\))?\\/i.test(installDir);
       const errMsg = await shell.openPath(filePath);
       if (errMsg) return { ok: false, message: errMsg };
       setTimeout(() => quitApp(), 500);
-      return { ok: true, message: 'Launching installer and closing For All…' };
+      return {
+        ok: true,
+        message: isPerMachine
+          ? `Launching installer — pick existing folder (${installDir}) if prompted so it upgrades in place.`
+          : 'Launching installer and closing For All…',
+      };
     }
 
     if (process.platform === 'linux') {

@@ -59,6 +59,17 @@ body,
   to { opacity: 1; transform: scale(1); }
 }
 
+[data-anim="off"] *,
+[data-anim="off"] *::before,
+[data-anim="off"] *::after,
+[data-low-end="on"] *,
+[data-low-end="on"] *::before,
+[data-low-end="on"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+  animation-delay: 0ms !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-anim-mode="system"] *,
   [data-anim-mode="system"] *::before,

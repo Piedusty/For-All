@@ -1,6 +1,6 @@
 {
   "name": "for-all-electron",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "author": "For All",
   "desktopName": "for-all.desktop",
   "description": "For All — Multi-AI Desktop Workspace (Electron BaseWindow + WebContentsView, zero APIs)",

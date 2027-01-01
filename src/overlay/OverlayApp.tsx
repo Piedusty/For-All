@@ -2369,20 +2369,41 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                   <div className="setting-row">
                     <div>
                       <div className="setting-title">Fluid Smooth Animations</div>
-                      <div className="setting-desc">Turn off for crisp instant UI transitions</div>
+                      <div className="setting-desc">
+                        Controls spring transitions, logo hop &amp; tweens
+                        {osReducedMotion && animMode === 'on' && !state.settings.lowEndMode
+                          ? ' · Overriding Windows Reduced Motion'
+                          : osReducedMotion && animMode === 'system'
+                            ? ' · Paused by Windows Reduced Motion'
+                            : ''}
+                      </div>
                     </div>
-                    <Toggle
-                      label="Fluid Animations"
-                      on={state.settings.animations && !state.settings.lowEndMode}
-                      onToggle={() =>
-                        window.forAll.updateSettings({
-                          animations: !state.settings.animations,
-                          ...(state.settings.lowEndMode && !state.settings.animations
-                            ? { lowEndMode: false }
-                            : {}),
-                        })
-                      }
-                    />
+                    <div className="appearance-segment compact" role="group" aria-label="Animation Mode">
+                      {(
+                        [
+                          ['on', 'Always On'],
+                          ['system', 'Follow OS'],
+                          ['off', 'Off'],
+                        ] as const
+                      ).map(([m, label]) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`appearance-seg-btn ${animMode === m && !state.settings.lowEndMode ? 'active' : ''}`}
+                          onClick={() =>
+                            window.forAll.updateSettings({
+                              animationsMode: m,
+                              animations: m !== 'off',
+                              ...(state.settings.lowEndMode && m !== 'off'
+                                ? { lowEndMode: false }
+                                : {}),
+                            })
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="setting-row">

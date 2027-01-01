@@ -1,4 +1,4 @@
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -133,14 +133,27 @@ export function checkHttpAlive(url: string, timeoutMs = 600): Promise<boolean> {
   });
 }
 
+function stripAnsi(raw: string): string {
+  return raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+}
+
+function quoteWinCmdArg(arg: string): string {
+  const clean = String(arg).replace(/[\r\n"]/g, '');
+  return `"${clean}"`;
+}
+
 function spawnInTerminal(title: string, cwd: string, executable: string, args: string[] = []): { ok: boolean; error?: string } {
   const safeCwd = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
   const env = sanitizedEnv();
   try {
     if (process.platform === 'win32') {
-      const child = spawn('cmd.exe', ['/c', 'start', title, '/D', safeCwd, executable, ...args], {
+      // Use /d /s /c with windowsVerbatimArguments so cmd.exe never strips outer quotes when BOTH cwd and exe have spaces.
+      const tail = [executable, ...args].map(quoteWinCmdArg).join(' ');
+      const cmdLine = `start ${quoteWinCmdArg(title)} /D ${quoteWinCmdArg(safeCwd)} ${tail}`;
+      const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${cmdLine}"`], {
         detached: true,
         stdio: 'ignore',
+        windowsVerbatimArguments: true,
         env,
       });
       child.unref();
@@ -251,16 +264,23 @@ export class LocalIntegrations {
     try {
       if (!this.hubProc || this.hubProc.exitCode !== null) {
         this.hubUrl = ANTIGRAVITY_HUB_URL;
-        const proc = spawn(cli, ['--hub'], {
-          cwd: safeCwd,
-          env: sanitizedEnv(),
-          stdio: ['ignore', 'pipe', 'pipe'],
-          shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(cli),
-        });
+        const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cli);
+        const proc = isWinCmd
+          ? spawn('cmd.exe', ['/d', '/s', '/c', `"${quoteWinCmdArg(cli)} --hub"`], {
+              cwd: safeCwd,
+              env: sanitizedEnv(),
+              stdio: ['ignore', 'pipe', 'pipe'],
+              windowsVerbatimArguments: true,
+            })
+          : spawn(cli, ['--hub'], {
+              cwd: safeCwd,
+              env: sanitizedEnv(),
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
         this.hubProc = proc;
         let outBuf = '';
         const captureTokenUrl = (chunk: Buffer) => {
-          outBuf += chunk.toString('utf-8');
+          outBuf += stripAnsi(chunk.toString('utf-8'));
           if (outBuf.length > 16_384) outBuf = outBuf.slice(-8_192);
           const m = outBuf.match(/https?:\/\/(?:localhost|127\.0\.0\.1):4400\/#t=[A-Za-z0-9_-]+/);
           if (m) {
@@ -308,11 +328,18 @@ export class LocalIntegrations {
   }
 
   stopAntigravityHub(): void {
-    if (this.hubProc && this.hubProc.exitCode === null) {
-      try {
-        this.hubProc.kill('SIGTERM');
-      } catch {
-        // ignore
+    const proc = this.hubProc;
+    if (proc && proc.exitCode === null) {
+      if (process.platform === 'win32' && proc.pid) {
+        execFile('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, () => {
+          // ignore if process already exited
+        });
+      } else {
+        try {
+          proc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
       }
     }
     this.hubProc = null;

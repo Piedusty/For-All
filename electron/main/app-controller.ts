@@ -19,6 +19,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
   Tray,
   WebContentsView,
 } from 'electron';
@@ -300,6 +301,30 @@ function classifyVaultCategory(ext: string): VaultFileCategory {
 const SYNC_SCROLL_CLEANUP_JS = `(() => {
   if (window.__faSyncScroll && typeof window.__faSyncScroll.cleanup === 'function') {
     window.__faSyncScroll.cleanup();
+  }
+})()`;
+
+const FOCUS_COMPOSER_JS = `(() => {
+  try {
+    if (location.hostname === 'accounts.google.com' && /rejected/i.test(location.pathname)) return false;
+    const isVisible = (el) => {
+      if (!el || el.disabled || el.readOnly) return false;
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return r.width > 40 && r.height > 14 && cs.visibility !== 'hidden' && cs.display !== 'none';
+    };
+    const active = document.activeElement;
+    if (active && (active.tagName === 'TEXTAREA' || active.isContentEditable || (active.tagName === 'INPUT' && /^(text|search|)$/i.test(active.type || ''))) && isVisible(active)) {
+      return true;
+    }
+    const sel = 'textarea:not([disabled]):not([readonly]), [contenteditable="true"]:not([contenteditable="false"]), [role="textbox"][contenteditable="true"], input[type="text"]:not([disabled]):not([readonly])';
+    const cands = Array.from(document.querySelectorAll(sel)).filter(isVisible);
+    if (!cands.length) return false;
+    const target = cands[cands.length - 1];
+    target.focus();
+    return true;
+  } catch {
+    return false;
   }
 })()`;
 
@@ -1053,7 +1078,7 @@ export class AppController {
       }
       return;
     }
-    const maximized = this.win.isMaximized() || this.manualMaximized;
+    const maximized = this.win.isMaximized() || (this.isCrostini && this.manualMaximized);
     const b: { x?: number; y?: number; width: number; height: number } = maximized
       ? this.data.windowBounds ||
         this.preMaximizeBounds || {
@@ -1196,9 +1221,25 @@ export class AppController {
   }
 
   private isFluidEnabled(): boolean {
-    // Skip 60Hz Main-process setBounds tweens only on Crostini (Sommelier round-trips stutter badly)
-    if (this.isCrostini) return false;
-    return Boolean(this.data.settings.animations && !this.data.settings.lowEndMode);
+    // Skip 60Hz Main-process setBounds tweens on Crostini (Sommelier round-trips stutter badly)
+    if (this.isCrostini || this.data.settings.lowEndMode) return false;
+    const mode =
+      this.data.settings.animationsMode === 'on' ||
+      this.data.settings.animationsMode === 'system' ||
+      this.data.settings.animationsMode === 'off'
+        ? this.data.settings.animationsMode
+        : this.data.settings.animations === false
+          ? 'off'
+          : 'on';
+    if (mode === 'off') return false;
+    if (mode === 'system') {
+      try {
+        if (systemPreferences.getAnimationSettings?.()?.prefersReducedMotion) return false;
+      } catch {
+        // ignore unsupported platform call
+      }
+    }
+    return true;
   }
 
   private stopTween(): void {
@@ -1711,13 +1752,22 @@ export class AppController {
         return;
       }
       const v = this.viewPool.ensureView(dest);
-      setTimeout(() => {
-        if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) {
+      setTimeout(async () => {
+        if (this.win.isDestroyed() || v.webContents.isDestroyed()) return;
+        let hasComposer = false;
+        try {
+          hasComposer = Boolean(await v.webContents.executeJavaScript(FOCUS_COMPOSER_JS, false));
+        } catch {
+          hasComposer = false;
+        }
+        if (hasComposer && !this.win.isDestroyed() && !v.webContents.isDestroyed()) {
           v.webContents.focus();
           v.webContents.paste();
+          this.showToast(`Sent selection to ${dest.name}.`, 'success');
+        } else {
+          this.showToast(`Selection copied — no message box found in ${dest.name}.`, 'warning');
         }
       }, 110);
-      this.showToast(`Sent selection to ${dest.name}.`, 'success');
     }
   }
 
@@ -1855,7 +1905,7 @@ export class AppController {
         width: w,
         height: h,
       });
-      this.showToast('Mini Companion pinned on top — click expand to restore.', 'info');
+      this.showToast('Pinned on top', 'info');
     } else {
       const restoreMax = this.preMiniMaximized;
       const restoreBounds = this.preMiniBounds;
@@ -2562,8 +2612,11 @@ export class AppController {
       snipWin.show();
       if (this.isWayland) {
         if (!snipWin.isFullScreen()) snipWin.setFullScreen(true);
-      } else if (process.platform === 'linux') {
+      } else if (process.platform === 'linux' || process.platform === 'win32') {
         snipWin.setBounds(b);
+        snipSettleTimers.push(setTimeout(() => {
+          if (!snipWin.isDestroyed()) snipWin.setBounds(b);
+        }, 60));
       }
       syncSnipBounds();
       // Re-sync after compositor fullscreen configure settles on Wayland/X11 so corners never stay clipped or misaligned
@@ -3134,19 +3187,27 @@ export class AppController {
       this.recordRecentPrompt(text);
       this.showToast('Prompt copied to clipboard.', 'success');
     });
-    ipcMain.handle('prompt:pasteActive', (_e, text: string) => {
+    ipcMain.handle('prompt:pasteActive', async (_e, text: string) => {
       if (typeof text !== 'string') return;
       clipboard.writeText(text);
       this.recordRecentPrompt(text);
       this.closeOverlay();
       if (this.focusedInstanceId) {
         const v = this.viewPool.get(this.focusedInstanceId);
-        if (v) {
-          v.webContents.focus();
-          setTimeout(() => {
-            if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) v.webContents.paste();
-          }, 40);
-          return;
+        if (v && !v.webContents.isDestroyed()) {
+          let hasComposer = false;
+          try {
+            hasComposer = Boolean(await v.webContents.executeJavaScript(FOCUS_COMPOSER_JS, false));
+          } catch {
+            hasComposer = false;
+          }
+          if (hasComposer && !this.win.isDestroyed() && !v.webContents.isDestroyed()) {
+            v.webContents.focus();
+            setTimeout(() => {
+              if (!this.win.isDestroyed() && !v.webContents.isDestroyed()) v.webContents.paste();
+            }, 40);
+            return;
+          }
         }
       }
       this.showToast('Prompt copied — click a message box and press Ctrl+V.', 'info');
@@ -3164,29 +3225,6 @@ export class AppController {
         const inst = this.findInstance(id);
         return Boolean(inst && !inst.hibernated);
       });
-      const focusComposerJs = `(() => {
-        try {
-          if (location.hostname === 'accounts.google.com' && /rejected/i.test(location.pathname)) return false;
-          const isVisible = (el) => {
-            if (!el || el.disabled || el.readOnly) return false;
-            const r = el.getBoundingClientRect();
-            const cs = getComputedStyle(el);
-            return r.width > 40 && r.height > 14 && cs.visibility !== 'hidden' && cs.display !== 'none';
-          };
-          const active = document.activeElement;
-          if (active && (active.tagName === 'TEXTAREA' || active.isContentEditable || (active.tagName === 'INPUT' && /^(text|search|)$/i.test(active.type || ''))) && isVisible(active)) {
-            return true;
-          }
-          const sel = 'textarea:not([disabled]):not([readonly]), [contenteditable="true"]:not([contenteditable="false"]), [role="textbox"][contenteditable="true"], input[type="text"]:not([disabled]):not([readonly])';
-          const cands = Array.from(document.querySelectorAll(sel)).filter(isVisible);
-          if (!cands.length) return false;
-          const target = cands[cands.length - 1];
-          target.focus();
-          return true;
-        } catch {
-          return false;
-        }
-      })()`;
       let pastedCount = 0;
       let skippedCount = 0;
       for (const id of eligible) {
@@ -3198,7 +3236,7 @@ export class AppController {
         }
         let hasComposer = false;
         try {
-          hasComposer = Boolean(await v.webContents.executeJavaScript(focusComposerJs, false));
+          hasComposer = Boolean(await v.webContents.executeJavaScript(FOCUS_COMPOSER_JS, false));
         } catch {
           hasComposer = false;
         }
