@@ -202,6 +202,7 @@ export interface UpdateState {
   status: UpdateStatus;
   currentVersion: string;
   repo: string;
+  installMethod?: 'snap' | 'appimage' | 'tar' | 'deb' | 'nsis' | 'unknown';
   latestVersion?: string;
   releaseName?: string;
   releaseNotes?: string;

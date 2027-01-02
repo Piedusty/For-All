@@ -33,6 +33,14 @@ jobs:
           npm run typecheck
           npm run build
 
+      - name: Verify package.json matches git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          APP_VER="$(node -p "require('./package.json').version")"
+          echo "Tag version: $TAG_VER | package.json version: $APP_VER"
+          test "$TAG_VER" = "$APP_VER"
+
       - name: Build Linux packages (.deb, .AppImage, .tar.gz)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -43,6 +51,43 @@ jobs:
             if [ -f "$f" ]; then mv "$f" "dist/For-All-${APP_VER}-linux-x64.tar.gz"; fi
           done
           cp scripts/install-linux.sh dist/install-linux.sh
+
+      - name: Verify built Linux artifact versions
+        run: |
+          APP_VER="$(node -p "require('./package.json').version")"
+          DEB_FILE="dist/for-all-${APP_VER}-amd64.deb"
+          TAR_FILE="dist/For-All-${APP_VER}-linux-x64.tar.gz"
+          APPIMAGE_FILE="dist/For-All-${APP_VER}-x86_64.AppImage"
+          test -s "$DEB_FILE"
+          test -s "$TAR_FILE"
+          test -s "$APPIMAGE_FILE"
+          DEB_VER="$(dpkg-deb -f "$DEB_FILE" Version)"
+          echo "DEB Version: $DEB_VER"
+          test "$DEB_VER" = "$APP_VER"
+          node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            const appVer = require("./package.json").version;
+            function readAsarPkgVersion(asarPath) {
+              const data = fs.readFileSync(asarPath);
+              const hdrLen = data.readUInt32LE(12);
+              const hdr = JSON.parse(data.subarray(16, 16 + hdrLen).toString("utf8"));
+              const info = hdr.files["package.json"];
+              const payloadOff = 8 + data.readUInt32LE(4);
+              const start = payloadOff + Number(info.offset);
+              const pkg = JSON.parse(data.subarray(start, start + info.size).toString("utf8"));
+              return pkg.version;
+            }
+            const unpackedVer = readAsarPkgVersion("dist/linux-unpacked/resources/app.asar");
+            console.log("linux-unpacked ASAR version:", unpackedVer);
+            if (unpackedVer !== appVer) throw new Error(`linux-unpacked mismatch: ${unpackedVer} != ${appVer}`);
+            const tmp = fs.mkdtempSync("/tmp/verify-tar-");
+            execFileSync("tar", ["-xzf", `dist/For-All-${appVer}-linux-x64.tar.gz`, "-C", tmp, "--strip-components=1"]);
+            const tarVer = readAsarPkgVersion(`${tmp}/resources/app.asar`);
+            console.log("tar.gz ASAR version:", tarVer);
+            fs.rmSync(tmp, { recursive: true, force: true });
+            if (tarVer !== appVer) throw new Error(`tar.gz mismatch: ${tarVer} != ${appVer}`);
+          '
 
       - name: List built Linux artifacts
         run: ls -lh dist/
@@ -80,10 +125,39 @@ jobs:
           npm run typecheck
           npm run build
 
+      - name: Verify package.json matches git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tagVer = $env:GITHUB_REF_NAME -replace '^v', ''
+          $appVer = (node -p "require('./package.json').version").Trim()
+          Write-Host "Tag version: $tagVer | package.json version: $appVer"
+          if ($tagVer -ne $appVer) { throw "Tag mismatch: $tagVer != $appVer" }
+
       - name: Build Windows installer (.exe)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Verify built Windows artifact version
+        shell: pwsh
+        run: |
+          $appVer = (node -p "require('./package.json').version").Trim()
+          $exe = "dist/For-All-Setup-$appVer.exe"
+          if (-not (Test-Path $exe) -or (Get-Item $exe).Length -lt 1000000) { throw "Missing or invalid $exe" }
+          node -e "
+            const fs = require('fs');
+            const appVer = require('./package.json').version;
+            const data = fs.readFileSync('dist/win-unpacked/resources/app.asar');
+            const hdrLen = data.readUInt32LE(12);
+            const hdr = JSON.parse(data.subarray(16, 16 + hdrLen).toString('utf8'));
+            const info = hdr.files['package.json'];
+            const payloadOff = 8 + data.readUInt32LE(4);
+            const start = payloadOff + Number(info.offset);
+            const pkg = JSON.parse(data.subarray(start, start + info.size).toString('utf8'));
+            console.log('win-unpacked ASAR version:', pkg.version);
+            if (pkg.version !== appVer) throw new Error('win-unpacked mismatch: ' + pkg.version + ' != ' + appVer);
+          "
 
       - name: List built Windows artifacts
         shell: pwsh
@@ -122,4 +196,5 @@ jobs:
       - name: Attach Windows & Linux binaries to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           files: release-assets/*

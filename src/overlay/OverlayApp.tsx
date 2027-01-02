@@ -2989,6 +2989,13 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                       </div>
                     )}
 
+                    {upd.status === 'available' && upd.installMethod === 'snap' && (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        Installed via Ubuntu App Center (Snap). Update from App Center or run{' '}
+                        <code style={{ fontFamily: 'var(--font-mono)' }}>sudo snap refresh for-all-workspace</code>.
+                      </div>
+                    )}
+
                     <div className="ov-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                       <button
                         type="button"
@@ -3077,7 +3084,7 @@ const SettingsModal: React.FC<{ state: AppState }> = ({ state }) => {
                       </button>
                     </div>
                     <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
-                      Windows downloads <code>For-All-Setup-*.exe</code> with SHA-256 verification when published. Linux updates <code>~/.local/opt/for-all</code> from <code>For-All-*-linux-x64.tar.gz</code> (or launches <code>.AppImage</code> / opens <code>.deb</code> folder).
+                      Windows downloads <code>For-All-Setup-*.exe</code> with SHA-256 verification when published. Linux updates <code>~/.local/opt/for-all</code> from <code>For-All-*-linux-x64.tar.gz</code> (or launches <code>.AppImage</code> / opens <code>.deb</code> folder; Snap updates via Ubuntu App Center). Previous downloaded update files are cleaned up automatically before new downloads and after install.
                     </div>
                   </div>
                 </>
